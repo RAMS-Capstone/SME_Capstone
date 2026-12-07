@@ -4,4 +4,8 @@
 
 열: `Time_s, TorqueBeforeLimit_Nm, TorqueApplied_Nm, ActualVelocity_rad_s, ActualPosition_rad, MechanicalPower_W`
 
-1 ms 출력 기록(4,002표본)은 이 저장소에 없다. 민혁 PC의 `dense_output/`에 있으면 같은 폴더에 추가한다. 요구량 수치는 1 ms 기록 기준이 더 정확하다.
+`joint2_baseline_trace_1ms.csv` — 같은 던지기의 1 ms 출력 기록(4,001표본 = 헤더 포함 4,002행, 0–4 s, 간격 0.001 s). 열은 위와 같다. 요구량 수치는 이 기록 기준이 더 정확하다. (2026-12-02 희수 PC에서 다시 만들어 추가)
+
+- 생성: `Gen3_throw_baseline.slx`(저장하지 않음)를 `stage3_robot/baseline_input_decel.mat` 입력으로 실행하면서 출력 시각 설정만 `OutputOption = SpecifiedOutputTimes`, `OutputTimes = 0:0.001:4`로 바꿨다. solver(VariableStepAuto), RelTol 1e-3, MaxStep auto는 모델 그대로다. MATLAB R2026b Update 1. 실행에는 Robotics System Toolbox Robot Library Data 지원 패키지(링크 겉모습 STL)가 필요하다.
+- 값: 토크 = `tau_joint(:,2)`(두 토크 열이 같다. CTC 포화 ±100 N·m에 전 관절 피크 29.75 N·m가 닿지 않는다), 속도·위치 = `qd_actual(:,2)`, `q_actual(:,2)`, 출력 = 토크 × 속도.
+- 확인: 같은 PC에서 모델 설정 그대로 돌린 기본 실행이 위 89표본 CSV와 4.97e-14 N·m 이내로 같다. 1 ms 기록의 피크 토크 29.748 N·m, 최대 속도 2.7052 rad/s, 최대 출력 68.077 W, 최소 출력 −42.005 W, 4 s RMS 토크 15.643 N·m와 89표본 대비 최대 차이(토크 0.01290 N·m, 속도 0.0006258 rad/s, 위치 0.00005034 rad, 출력 0.03690 W)가 `docs/01`의 값과 같다. `docs/01`은 4,002개 시각이라고 적었는데, 이 기록은 시각 4,001개(헤더 포함 4,002행)다. 헤더를 센 것인지는 확인하지 못했다.

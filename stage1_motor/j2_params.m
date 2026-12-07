@@ -12,7 +12,7 @@ p.pp   = 8;                           % [M] pole pairs
 p.Rs   = 0.0935/2;                    % [C] phase resistance = R(ph-ph)/2, wye [A], 25 C
 p.Ld   = 0.123e-3/2;                  % [C] = L(ph-ph)/2, non-salient [A]
 p.Lq   = p.Ld;
-p.Kt   = pi/(2*sqrt(3))*kM_B;         % [C] sinusoidal torque const (phase-current amplitude)
+p.Kt   = pi/(2*sqrt(3))*kM_B;         % [C] sinusoidal torque const (phase-current amplitude); datasheet check 2026-12-02 (Heesoo): model speed const 189.7 vs 198 rpm/V (-4.2%, Vmax=Vdc/sqrt3), Kt*IN 0.455 vs 0.438 N*m (+3.9%); kept as assumption
 p.psi  = p.Kt/(1.5*p.pp);             % [C] PM flux linkage, Wb
 p.Jm   = 170e-7;                      % [M] rotor inertia, kg*m^2
 p.IN   = 2/sqrt(3)*9.03;              % [C] continuous current, amplitude (10.43 A)

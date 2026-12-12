@@ -6,7 +6,8 @@ function results = test_stage1_pmsm
 %   T3 speed pushed to 470 rad/s 4-12 ms   -> voltage limit active, anti-windup recovery
 %   T4 free rotor, +10 A then -10 A        -> acceleration Te/J, voltage-limited top speed
 %   T5 iq command 30 A                     -> command limit 20.9 A
-% Run build_stage1_pmsm first. Output: stage1_test_results.csv, stage1_tests.png
+% Run build_stage1_pmsm first. Output: stage1_test_results.csv, stage1_tests.png,
+% stage1_overcurrent.csv (|iq| > Imax monitor via overcurrent_report, record only, 2026-12-02)
 m = 'J2_PMSM_Stage1'; load_system(m);
 p = j2_params();
 ref = struct( ...                       % Python reference values (stage1_verification.json)
@@ -21,7 +22,7 @@ S = { % name, T, iq_cmd [t;v], wm [t;v], free
  'T3', 20e-3, [0 1e-3 20e-3; 0 10 10],  [0 4e-3 12e-3 20e-3; 270.5 470 270.5 270.5], 0;
  'T4', 0.3,   [0 1e-3 0.15 0.3; 0 10 -10 -10], [0 0.3; 0 0],                1;
  'T5', 4e-3,  [0 1e-3 4e-3; 0 30 30],   [0 4e-3; 0 0],                       0 };
-rows = {}; f = figure('Visible','off','Position',[50 50 1100 1100]); tiledlayout(5,2);
+rows = {}; ocrows = {}; f = figure('Visible','off','Position',[50 50 1100 1100]); tiledlayout(5,2);
 for k = 1:size(S,1)
     [name,T,ic,wv,free] = S{k,:};
     u1 = setinterpmethod(timeseries(ic(2,:)',ic(1,:)'),'zoh');
@@ -58,12 +59,16 @@ for k = 1:size(S,1)
             r = add(r,'iq_final_A',iq(end),ref.T5.iq_final,0.01);
     end
     for j = 1:numel(r), rows(end+1,:) = {r(j).test,r(j).metric,r(j).simulink,r(j).python,r(j).pass}; end %#ok<AGROW>
+    oc = overcurrent_report(t, iq, p.Imax);   % monitor only (2026-12-02): recorded, never a FAIL
+    ocrows(end+1,:) = {name, p.Imax, oc.max_abs_iq_A, oc.time_over_ms, oc.first_over_s}; %#ok<AGROW>
     nexttile; plot(t*1e3,iq,t*1e3,id,t*1e3,iqr,'k:'); grid on; ylabel('A'); title([name ' currents']);
     nexttile; plot(t*1e3,vmag,t*1e3,hypot(d(:,9),vqr),':'); yline(p.Vmax,'r'); grid on; ylabel('V'); title([name ' |v|']);
 end
 xlabel('time (ms)');
 results = cell2table(rows,'VariableNames',{'Test','Metric','Simulink','Python','Pass'});
 disp(results); writetable(results,'stage1_test_results.csv');
+octab = cell2table(ocrows,'VariableNames',{'Test','Imax_A','max_abs_iq_A','time_over_ms','first_over_s'});
+disp(octab); writetable(octab,'stage1_overcurrent.csv');   % separate file: no Python reference
 exportgraphics(f,'stage1_tests.png','Resolution',130); close(f);
 assert(all(results.Pass), 'Some stage-1 metric differs from the Python reference');
 fprintf('PASS: stage-1 hand-built PMSM + FOC matches the independent reference.\n');

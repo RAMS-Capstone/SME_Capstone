@@ -16,6 +16,7 @@ function res = run_p2p_ideal(inputMat, model, tag, wsVars, simParams)
 %     joint2_p2p_trace.csv    same columns as data/joint2_baseline_trace.csv (for sizing)
 %     p2p_ideal_out.mat       t, q, qd, tau, q_ref (input for analyze_inertia_p2p)
 %                             + act_t, act_log when the model logs j2_act_log (actuator in the slot)
+%                             + act4_t, act4_log when it also logs j4_act_log (Gen3_J24_act)
 here = fileparts(mfilename('fullpath'));
 if nargin < 1 || isempty(inputMat), inputMat = ensure_p2p_input(); end
 if nargin < 2 || isempty(model), model = 'Gen3_J2_slot'; end
@@ -80,6 +81,12 @@ if any(strcmp(out.who, 'j2_act_log'))      % actuator in the slot: iq_cmd iq id 
     if size(act_log,1) ~= numel(act_t), act_log = act_log.'; end
     save(fullfile(rd,['p2p_' tag '_out.mat']), 'act_t','act_log', '-append');
 end
+act4_t = []; act4_log = [];
+if any(strcmp(out.who, 'j4_act_log'))      % joint-4 actuator (build_stage3_j4), same 10 columns
+    act4_t = out.j4_act_log.Time; act4_log = squeeze(out.j4_act_log.Data);
+    if size(act4_log,1) ~= numel(act4_t), act4_log = act4_log.'; end
+    save(fullfile(rd,['p2p_' tag '_out.mat']), 'act4_t','act4_log', '-append');
+end
 
 % ---- figure: joints 2 and 4 ----
 f = figure('Visible','off','Position',[50 50 1000 850]); tiledlayout(4,1);
@@ -95,7 +102,7 @@ legend('joint 2','joint 4'); grid on;
 exportgraphics(f, fullfile(rd,['p2p_' tag '.png']), 'Resolution',130); close(f);
 
 res = struct('metrics',M,'t',t,'q',q,'qd',qd,'tau',tau,'tcm',tcm,'e',e,'tag',tag,'model',m, ...
-             'act_t',act_t,'act_log',act_log);
+             'act_t',act_t,'act_log',act_log,'act4_t',act4_t,'act4_log',act4_log);
 fprintf('[%s] Joint 2: max error %.3g mrad, peak speed %.3f rad/s (%.0f%% of limit), peak torque %.2f N m\n', ...
     tag, 1e3*M.MaxPosErr_rad(2), M.PeakSpeed_rad_s(2), M.PeakSpeed_pct_of_1p36(2), M.PeakTorque_Nm(2));
 end

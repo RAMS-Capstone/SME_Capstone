@@ -31,7 +31,6 @@ Usage : python analysis/joint_demand_throw.py          (from the repository root
 import io, math, os, struct, sys
 import numpy as np
 import scipy.io as sio
-import pinocchio as pin
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAT = os.path.join(ROOT, "stage3_robot", "baseline_input_decel.mat")
@@ -69,6 +68,7 @@ def read_input(path):
 
 
 def models():
+    import pinocchio as pin          # only needed here (joint_demand_from_traces.py imports this file without it)
     arm = pin.buildModelFromUrdf(URDF)
     ball = pin.buildModelFromUrdf(URDF)
     ee = ball.getFrameId("end_effector_link")
@@ -78,6 +78,7 @@ def models():
 
 
 def inverse_dynamics(t, q, qd, qdd, t_rel):
+    import pinocchio as pin
     arm, ball = models()
     da, db = arm.createData(), ball.createData()
     tau = np.zeros_like(q); Mdiag = np.zeros_like(q)

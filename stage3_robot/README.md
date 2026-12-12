@@ -12,6 +12,7 @@
 | 4 | CTC에 반사 관성 옵션 추가 (`build_stage3_ctc_jr.m`, `test_stage3_ctc_jr.m`) | **완료** (2026-11-21) |
 | 3a | CTC에 공(페이로드) 반영, 놓는 순간 전환 (`build_stage3_payload.m`, `test_stage3_payload.m`) | **완료** (2026-11-21) |
 | 5 | 관절 2 슬롯에 단계 2 액추에이터를 넣고 이상 토크와 비교 (`build_stage3_actuator.m`, `run_stage3_actuator.m`) | **완료** (2026-11-24) |
+| 6 | 관절 4에도 같은 액추에이터를 넣고 관절 2·4 동시 구동 (`build_stage3_j4.m`, `run_stage3_j4.m`) | **스크립트 준비** (2026-12-12), MATLAB 실행 대기 |
 
 ## 1. 관절 2 액추에이터 슬롯
 
@@ -258,3 +259,46 @@ run_stage3_actuator      % 느린 동작: ideal(재사용 가능) + act_jr + act
 - **오차 모양이 가속도를 따라간다.** `act_nojr`의 e₂는 가속 구간(약 1.3 s, 7.1 s)에 +5.6 mrad, 감속 구간(약 3 s, 5.4 s)에 −3 mrad이고 정지 구간에는 0으로 돌아온다. 관성 토크 부족이라는 뜻이고, 중력·감속기 비틀림(최대 0.8 mrad)은 오차로 남지 않는다.
 - **이 동작은 액추에이터 한계의 12–16%만 쓴다.** 전류·전압 제한의 영향을 보려면 던지기(단계 4)나 18 V·10.4 A 사례가 필요하다.
 - **시작 정렬 확인은 이번 동작에서는 의미가 약하다.** q0₂ = 0(팔이 선 자세)이라 τ0 = 0이었다. 던지기처럼 기울어진 자세에서 시작할 때 효과가 난다.
+
+## 6. 관절 4 추가 (관절 2·4 동시 구동)
+
+던지기에서 움직이는 관절은 2, 4, 6뿐이라서 다음은 관절 4다. 요구량과 사양 근거는 `docs/05_관절4_요구량_및_사양.md`에 있다. 요약하면 관절 4는 토크가 관절 2의 1/3이지만 더 빨리 돌고(3.23 rad/s), 관절 2와 **같은 액추에이터**(`stage1_motor/j4_params.m` = `j2_params()`)를 쓴다.
+
+```
+CTC ──τ_cmd(7)──► J2_Actuator_Slot ──(7)──► J4_Actuator_Slot ──τ_applied(7)──► Gen3
+                    관절 2: act                  관절 4: act4               ▲ q, q̇
+```
+
+- `build_stage3_j4`는 `Gen3_J2_act.slx`를 복사해 `Gen3_J24_act.slx`를 만든다. `J2_Actuator_Slot`을 그대로 복제해 `J4_Actuator_Slot`으로 바로 뒤에 붙인다. 복제본에서 바꾸는 것은 Selector·Assignment 인덱스(2 → 4), 파라미터 이름(`act.` → `act4.`), 로그 이름(`j2_act_log` → `j4_act_log`)뿐이다. 관절 2에서 검증한 블록이 그대로 들어간다.
+- 모델 작업공간: `act4` = `j4_params()` + Jr + 시작 정렬, `ctc_Jr = [0 0.249 0 0.249 0 0 0]'`.
+- 시작 정렬은 관절마다 따로 한다(`joint_actuator_init.m`: `j2_actuator_init`과 같은 식을 관절 번호와 구조체 이름만 받아 일반화).
+- 솔버(ode23t, MaxStep 1e-3), 컴파일된 로보틱스 블록, 주석 처리한 IK는 `Gen3_J2_act`에서 그대로 온다.
+
+### 실행 (민혁 PC)
+
+```matlab
+cd stage3_robot
+build_stage3_j4        % -> Gen3_J24_act.slx  (없는 앞 단계 모델은 자동으로 만든다)
+run_stage3_j4          % act24_jr, act24_nojr4 + 스텝 1/5 확인. 약 20-30분 예상
+export_throw_trace     % (선택, 약 1분) 관절 2·4·6 던지기 1 ms 기록 -> data/joint{2,4,6}_throw_trace_1ms.csv
+```
+
+- 빨리 보기: `run_stage3_j4(struct('stopTime',2,'convergence',false))`.
+- `ideal`은 `results/p2p_ctc_off_out.mat`, 관절 2만 넣은 `act_jr`는 `results/p2p_act_jr_out.mat`이 있으면 재사용해 표에 함께 넣는다.
+- 결과: `results/stage3_j4_compare.csv`, `.png`, `stage3_j4_convergence.csv`, 사례별 `p2p_act24_*_metrics.csv`, `_out.mat`(`act4_t`, `act4_log` 포함).
+- 통과 기준은 5절과 같고 관절 2·4 각각에 적용한다: 시작 50 ms |τ_J − τ_cmd| < 0.5 N·m, iq 명령 < 20.9 A, |v| < 12.47 V, 감속기 < 70 N·m.
+
+| 사례 | 모델 | ctc_Jr(2) | ctc_Jr(4) |
+| --- | --- | --- | --- |
+| `act24_jr` | `Gen3_J24_act` | 0.249 | 0.249 |
+| `act24_nojr4` | `Gen3_J24_act` | 0.249 | 0 (CTC가 관절 4 회전자를 모름) |
+
+### 예상 (MATLAB 실행 전)
+
+- `predict_actuator_1dof.py 4`(관절 4만, J_L = 0.23 kg·m²): `act_jr` 약 0.002 mrad, `act_nojr` 약 5.6 mrad. 관절 2(1.0 mrad)보다 5배 이상 크다. Jr가 M44와 거의 같기 때문이다.
+- Gen3에서는 5절처럼 결합으로 다른 관절에도 퍼질 것이다. `act24_jr`는 관절 2만 넣었을 때(전 관절 최대 0.060 mrad)와 비슷한 0.1 mrad 수준을 예상한다.
+- 느린 동작에서 관절 4는 토크가 0.2 N·m 수준이라 iq 명령은 1 A 미만이고, 전압·감속기 한계와도 거리가 멀다.
+
+### 결과
+
+(MATLAB 실행 후 채운다)

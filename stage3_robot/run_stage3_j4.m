@@ -103,25 +103,26 @@ writetable(T, fullfile(rd,'stage3_j4_compare.csv'));
 
 % ---------------- figure ----------------
 fg = figure('Visible','off','Position',[50 50 1100 1000]); tiledlayout(5,1);
-nexttile; plot(I.t, 1e3*eI(:,2), 'LineWidth',2); hold on;
-if ~isempty(A2), plot(A2.t, 1e3*(A2.qr(:,2) - A2.q(:,2)), ':'); end
-for ic = 1:numel(C), plot(C(ic).t, 1e3*C(ic).e(:,2)); end
+col = lines(7);         % fixed colour per case in every panel: ideal 1, act_jr 2, cases 3...
+nexttile; plot(I.t, 1e3*eI(:,2), 'LineWidth',2, 'Color',col(1,:)); hold on;
+if ~isempty(A2), plot(A2.t, 1e3*(A2.qr(:,2) - A2.q(:,2)), ':', 'Color',col(2,:)); end
+for ic = 1:numel(C), plot(C(ic).t, 1e3*C(ic).e(:,2), 'Color',col(2+ic,:)); end
 ylabel('e_2 (mrad)'); grid on;
 lg = {'ideal'}; if ~isempty(A2), lg{end+1} = 'act\_jr (J2 only)'; end
 legend([lg, strrep({C.tag},'_','\_')], 'Location','best');
 title('Actuators on joints 2 and 4, slow point-to-point: ideal torque vs actuators');
-nexttile; plot(I.t, 1e3*eI(:,4), 'LineWidth',2); hold on;
-if ~isempty(A2), plot(A2.t, 1e3*(A2.qr(:,4) - A2.q(:,4)), ':'); end
-for ic = 1:numel(C), plot(C(ic).t, 1e3*C(ic).e(:,4)); end
+nexttile; plot(I.t, 1e3*eI(:,4), 'LineWidth',2, 'Color',col(1,:)); hold on;
+if ~isempty(A2), plot(A2.t, 1e3*(A2.qr(:,4) - A2.q(:,4)), ':', 'Color',col(2,:)); end
+for ic = 1:numel(C), plot(C(ic).t, 1e3*C(ic).e(:,4), 'Color',col(2+ic,:)); end
 ylabel('e_4 (mrad)'); grid on;
-nexttile; plot(I.t, I.tau(:,4), 'LineWidth',2); hold on;
-for ic = 1:numel(C), plot(C(ic).act4_t, C(ic).act4_log(:,9)); end
+nexttile; plot(I.t, I.tau(:,4), 'LineWidth',2, 'Color',col(1,:)); hold on;
+for ic = 1:numel(C), plot(C(ic).act4_t, C(ic).act4_log(:,9), 'Color',col(2+ic,:)); end
 ylabel('\tau_4 applied (N m)'); grid on;
 nexttile; hold on;
-for ic = 1:numel(C), plot(C(ic).act4_t, C(ic).act4_log(:,2)); end
+for ic = 1:numel(C), plot(C(ic).act4_t, C(ic).act4_log(:,2), 'Color',col(2+ic,:)); end
 ylabel('joint-4 i_q (A)'); grid on;
 nexttile; hold on;
-for ic = 1:numel(C), plot(C(ic).act4_t, 1e3*C(ic).act4_log(:,10)); end
+for ic = 1:numel(C), plot(C(ic).act4_t, 1e3*C(ic).act4_log(:,10), 'Color',col(2+ic,:)); end
 ylabel('joint-4 gear deflection (mrad)'); xlabel('time (s)'); grid on;
 exportgraphics(fg, fullfile(rd,'stage3_j4_compare.png'), 'Resolution',130); close(fg);
 

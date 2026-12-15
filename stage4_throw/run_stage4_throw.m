@@ -55,6 +55,9 @@ d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTim
            'solver', struct(), 'convergence', true, 'outName', 'stage4_throw');
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
+known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err'};
+bad = setdiff(opts.cases, known);
+assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
 S = load(fullfile(s3,'baseline_input_decel.mat'));
 tr = S.t_release_plan;
 rd = fullfile(here,'results'); if ~exist(rd,'dir'), mkdir(rd); end

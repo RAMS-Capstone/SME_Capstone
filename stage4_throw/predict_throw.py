@@ -14,6 +14,8 @@ What is simulated (same structure as Gen3_J24_act, written independently):
           gear spring tau_J = Kg (s thm/N - q) + cg (s wm/N - qd),  start aligned (tau_J(0) = tau_cmd(0))
   other joints: tau_applied = tau_cmd (ideal torque, as in the Simulink models)
   ball    free flight from its release state (no drag), landing on the plane z = Z_FLOOR (robot base)
+  options gear friction on the motor shaft (case["fric"]) and the drive's friction feed-forward (case["ff"]),
+          off in the cases below; used by predict_friction.py and predict_gains.py
 
 Cases (same names as stage4_throw/run_stage4_throw.m):
   ideal         every joint ideal torque, ctc_Jr = 0
@@ -124,6 +126,9 @@ def simulate(case, t_in, q_in, qd_in, qdd_in, t_rel, dt=1e-5, t_end=2.6):
     ref = Ref(t_in, q_in, qd_in, qdd_in)
     act = case["act"]
     p = params(case.get("Vdc", 24.0))
+    fr = {"T0": 0.0, "mu": 0.0, **case.get("fric", {})}    # gear friction at the motor shaft (predict_friction.py)
+    ff = {"T0": 0.0, "mu": 0.0, **case.get("ff", {})}      # friction feed-forward the drive adds
+    W_EPS = case.get("weps", 1.0)                            # rad/s (motor), smooth sign
     jr = np.zeros(7)
     if case.get("ctc_jr"):
         for j in ACT_JOINTS:
@@ -156,10 +161,14 @@ def simulate(case, t_in, q_in, qd_in, qdd_in, t_rel, dt=1e-5, t_end=2.6):
                 o = 14 + 6 * k
                 wm, thm = x[o + 4], x[o + 5]
                 tauJ = p["Kg"] * (p["s"] * thm / p["N"] - q[j]) + p["cg"] * (p["s"] * wm / p["N"] - qd[j])
-                iq_cmd = min(max(tcmd[j] / (p["s"] * p["N"] * p["Kt"]), -p["Imax"]), p["Imax"])
+                iq_raw = tcmd[j] / (p["s"] * p["N"] * p["Kt"])
+                if ff["T0"] or ff["mu"]:     # drive's friction feed-forward: Te_ff = sgn(wm) (T0 + mu |tau_cmd| / N)
+                    iq_raw += math.tanh(wm / W_EPS) * (ff["T0"] + ff["mu"] * abs(tcmd[j]) / p["N"]) / p["Kt"]
+                iq_cmd = min(max(iq_raw, -p["Imax"]), p["Imax"])
                 dfoc, Te, vmag, sat = foc_motor(p, x[o:o + 4], iq_cmd, wm)
                 dx[o:o + 4] = dfoc
-                dx[o + 4] = (Te - p["s"] / p["N"] * tauJ) / p["Jsh"]
+                tf = math.tanh(wm / W_EPS) * (fr["T0"] + fr["mu"] * abs(tauJ) / p["N"])
+                dx[o + 4] = (Te - p["s"] / p["N"] * tauJ - tf) / p["Jsh"]
                 dx[o + 5] = wm
                 tau[j] = tauJ
                 if log:

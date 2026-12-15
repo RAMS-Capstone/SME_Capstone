@@ -34,6 +34,16 @@ p.s     = -1;                         % [M] CS fixed, FS output -> output oppose
 p.Kg    = 1.4e4;                      % [M] torsional stiffness K2, N*m/rad (K1 1.0e4, K3 1.6e4)
 p.zeta_g= 0.05;                       % [A] gear-mode damping ratio (no maker data)
 p.cg    = 2*p.zeta_g*sqrt(p.Kg*p.N^2*(p.Jm+p.JWG));   % [C] N*m*s/rad, joint side
+% gear friction at the motor shaft: tf = tanh(wm/fric_weps)*(fric_T0 + fric_mu*|tau_J|/N)  (stage 2 actuator)
+%   off by default.  Friction cases (stage4_throw/run_stage4_throw.m): fric_T0 = 0.029 N*m [M] HD CSG-2A
+%   catalogue Table 32.2, no-load starting torque size 17 i=100 = 2.9 Ncm (running torque at speed is higher,
+%   graph only); fric_mu = 1/eta - 1 [A] eta = 0.7 (docs/02, 0.6-0.8): driving efficiency 1/(1+mu), back-driving 1-mu
+p.fric_T0   = 0;                      % N*m, motor side
+p.fric_mu   = 0;                      % -
+p.fric_weps = 1;                      % [A] rad/s (motor), smooth sign
+% the drive's friction feed-forward: iq_cmd += tanh(wm/fric_weps)*(ff_T0 + ff_mu*|tau_cmd|/N)/Kt  (off by default)
+p.ff_T0     = 0;
+p.ff_mu     = 0;
 
 % ---------------- stage-1 test fixture ----------------
 p.J_test = p.Jm + p.JWG + 0.5/p.N^2;  % [A] motor + WG + 0.5 kg*m^2 joint-side load

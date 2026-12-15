@@ -8,6 +8,14 @@ function R = run_stage4_throw(opts)
 %     act24_jr      Gen3_J24_act, ctc_Jr = [0 Jr 0 Jr 0 0 0]    24 V, Vmax 12.47 V
 %     act24_nojr    Gen3_J24_act, ctc_Jr = 0                    CTC does not know either rotor
 %     act24_jr_18V  Gen3_J24_act, as act24_jr with Vdc = 18 V   Vmax 9.35 V (joint 4 needs ~9.4 V)
+%   Gear-friction cases (as act24_jr plus friction on joints 2 and 4, see predict_friction.py):
+%     act24_fric        friction T0 = 2.9 Ncm + eta 0.7 (mu = 1/0.7 - 1), no compensation
+%     act24_fric_ff     same friction, the drive feeds the same friction model forward (exact)
+%     act24_fric_ff_err real friction larger (1.3 x 2.9 Ncm, eta 0.6), feed-forward assumes 2.9 Ncm + eta 0.7
+%   They need actuator models built after the friction blocks were added (2026-12-15). Rebuild once:
+%     cd stage2_actuator, build_stage2_actuator, cd ../stage3_robot, build_stage3_actuator, build_stage3_j4
+%   Run them into their own files:  run_stage4_throw(struct('cases',{{'ideal','act24_jr','act24_fric',
+%     'act24_fric_ff','act24_fric_ff_err'}},'outName','stage4_friction','convergence',false))
 %   Every actuator starts aligned (stage3_robot/joint_actuator_init).
 %
 %   Release state, two ways (they must agree):
@@ -23,6 +31,9 @@ function R = run_stage4_throw(opts)
 %     every case : ball and fk release speed agree within 5 mm/s (0.1 %); the logged ball near the plane lands
 %                  within 1 mm of the ballistic landing (free flight, nothing else acts on the ball)
 %     actuators  : start |tau_J - tau_cmd| < 0.5 N m in the first 50 ms, iq_cmd < Imax, gear < 70 N m,
+%                  (friction cases: at the first sample only - an uncompensated friction torque is a real
+%                  tau_J - tau_cmd difference from the first motion on, not a start misalignment;
+%                  the 50 ms value is still reported as J4_start_Nm)
 %                  |v| < Vmax for the 24 V cases (the 18 V case is expected to saturate: time reported)
 %
 %   opts fields (all optional)
@@ -31,6 +42,7 @@ function R = run_stage4_throw(opts)
 %     zFloor      landing plane height in world z, default 0
 %     solver      model parameters merged into ode23t / MaxStep 1e-3 / RelTol 1e-4 (actuator cases)
 %     convergence true: act24_jr_18V again to 2.6 s with MaxStep 2e-4 / RelTol 1e-5
+%     outName     result file names <outName>_compare.csv, <outName>.png (default 'stage4_throw')
 %   Output (stage4_throw/results/):
 %     stage4_throw_compare.csv   one row per case: release position/velocity/speed/angle, landing,
 %                                differences to ideal, joint errors at release, actuator peaks
@@ -43,9 +55,12 @@ s3 = fullfile(here,'..','stage3_robot');
 addpath(s3); addpath(fullfile(here,'..','stage1_motor'));
 if nargin < 1, opts = struct(); end
 d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTime', 4, 'zFloor', 0, ...
-           'solver', struct(), 'convergence', true);
+           'solver', struct(), 'convergence', true, 'outName', 'stage4_throw');
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
+known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err'};
+bad = setdiff(opts.cases, known);
+assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
 S = load(fullfile(s3,'baseline_input_decel.mat'));
 tr = S.t_release_plan;
 rd = fullfile(here,'results'); if ~exist(rd,'dir'), mkdir(rd); end
@@ -102,7 +117,7 @@ for ic = 1:numel(C)
     T = [T; row]; %#ok<AGROW>
 end
 disp(T);
-writetable(T, fullfile(rd,'stage4_throw_compare.csv'));
+writetable(T, fullfile(rd,[opts.outName '_compare.csv']));
 
 % ---------------- figure ----------------
 fg = figure('Visible','off','Position',[50 50 1100 1250]); tiledlayout(6,1);
@@ -134,7 +149,7 @@ for ic = 1:numel(C)
     plot(r.land(1), opts.zFloor, 'o', 'Color', col(ic,:));
 end
 grid on; xlabel('x (m)'); ylabel('z (m)'); title('Ball flight after release');
-exportgraphics(fg, fullfile(rd,'stage4_throw.png'), 'Resolution',130); close(fg);
+exportgraphics(fg, fullfile(rd,[opts.outName '.png']), 'Resolution',130); close(fg);
 
 % ---------------- step-size check ----------------
 Cv = [];
@@ -182,6 +197,17 @@ else
     if endsWith(tag,'_18V')
         act.Vdc = 18;  act.Vmax  = 0.9*act.Vdc/sqrt(3);
         act4.Vdc = 18; act4.Vmax = 0.9*act4.Vdc/sqrt(3);
+    end
+    [fr, ff] = friction_case(tag);
+    if any([fr ff])
+        assert(~isempty(find_system(m, 'LookUnderMasks','all', 'Name','fric_torque')), ['%s has no friction ' ...
+            'blocks (built before 2026-12-15). Rebuild: cd stage2_actuator; build_stage2_actuator; ' ...
+            'cd ../stage3_robot; build_stage3_actuator; build_stage3_j4'], m);
+    end
+    if isfield(act, 'fric_T0') || any([fr ff])
+        act.fric_T0 = fr(1);  act.fric_mu = fr(2);  act.ff_T0 = ff(1);  act.ff_mu = ff(2);
+        act4.fric_T0 = fr(1); act4.fric_mu = fr(2); act4.ff_T0 = ff(1); act4.ff_mu = ff(2);
+        if ~isfield(act, 'fric_weps'), act.fric_weps = 1; act4.fric_weps = 1; end
     end
     in = in.setVariable('act', act, 'Workspace', m);
     in = in.setVariable('act4', act4, 'Workspace', m);
@@ -253,6 +279,18 @@ if ~isempty(i1) && i1 > after(1)
 end
 end
 
+function [fr, ff] = friction_case(tag)
+% [T0 (N m, motor side), mu] of the gear friction and of the drive's feed-forward for a case
+T0 = 0.029;                  % HD CSG-2A catalogue Table 32.2: no-load starting torque, size 17, i = 100
+mu = @(eta) 1/eta - 1;       % driving efficiency 1/(1 + mu), back-driving 1 - mu
+switch tag
+    case 'act24_fric',        fr = [T0 mu(0.7)];     ff = [0 0];
+    case 'act24_fric_ff',     fr = [T0 mu(0.7)];     ff = [T0 mu(0.7)];
+    case 'act24_fric_ff_err', fr = [1.3*T0 mu(0.6)]; ff = [T0 mu(0.7)];
+    otherwise,                fr = [0 0];            ff = [0 0];
+end
+end
+
 function [k, ok, msgs] = actuator_checks(r, ta, L, J)
 % L columns: iq_cmd iq id vd vq |v| wm Te tau_J deflection
 k = struct('start',NaN,'iq',NaN,'v',NaN,'tau',NaN,'vsat_ms',NaN,'rpm',NaN);
@@ -266,7 +304,9 @@ k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', ma
            'tau', max(abs(L(:,9))), 'vsat_ms', 1e3*sum(dt(sat(1:end-1))), ...
            'rpm', max(abs(L(:,7)))*60/(2*pi));
 vOK = k.v < r.Vmax - 1e-3 || endsWith(r.tag, '_18V');
-c = { k.start < 0.5,  sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, k.start);
+kst = k.start;
+if startsWith(r.tag, 'act24_fric'), kst = abs(L(1,9) - tcm(1)); end   % alignment at t = 0 only
+c = { kst < 0.5,      sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, kst);
       k.iq < r.Imax,  sprintf('%s joint %d: iq_cmd reaches the %.1f A limit', r.tag, J, r.Imax);
       vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, r.Vmax, k.vsat_ms);
       k.tau < 70,     sprintf('%s joint %d: gear torque %.1f N m above 70 N m', r.tag, J, k.tau) };

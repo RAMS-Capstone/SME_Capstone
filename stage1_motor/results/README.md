@@ -17,4 +17,8 @@
   - 24 V와 18 V 결과가 같다: \|v\| 피크 8.08 V(t = 2.075 s) = 한계의 65 % / 86 %, 전압 제한 시간 0, 과전류 0.
   - iq 추종 오차 최대 2.68 A는 명령이 계단처럼 뛰는 순간(t = 1.474 s, 3.019 s)에만 생긴다. 효율 모델이 구동/회생/정지 경계에서 ÷0.7 ↔ ×0.7로 바뀌어 명령이 약 2배로 뛰기 때문이다. 계단 앞뒤 ±2 ms를 빼면 최대 0.077 A, 전체 RMS 0.0144 A.
 
+## 2026-12-15 E4 스크립트 추가
+
+위 E4 결과를 만든 희수의 원본 스크립트 `e4_motor_drive.m`을 `stage1_motor/run_stage1_e4.m`으로 넣었다. 파일 위치만 바꿨고(모델은 MATLAB 경로나 `results/`, 기록은 `../data`, 출력은 `results/stage1_e4_summary.csv`, `stage1_e4_throw_drive.png`, `stage1_e4_conversion_check.csv`, `stage1_e4_input_1ms.csv`) 계산은 그대로다. 다시 실행하면 커밋된 요약과 같은 값이 나와야 한다. 단계 2–4(손실 없음)와 같은 변환은 `run_stage1_e4([1 1])`이고 `stage1_e4_eta1_1_*`에 따로 쓴다. 1 ms 기록을 만든 `gen_trace_1ms.m`은 `data/`에 있다. 효율은 이제 단계 2–4 모델의 감속기 마찰로 다룬다(`docs/06` 1절).
+
 `*.slxc`와 `slprj/`는 캐시라 올리지 않는다.

@@ -7,8 +7,11 @@ function build_stage2_actuator(stage1Model)
 %   1  torque_to_iq        iq_cmd = tau_cmd_J / (s*N*Kt)
 %   2  FOC_current_ctrl    copied from stage 1 (limit +-Imax, |v| <= Vmax, anti-windup)
 %   3  PMSM_dq_manual      copied from stage 1 (dq equations -> Te)
-%   4  motor shaft         (Jm + J_WG) dwm/dt = Te - (s/N)*tau_J,   dthm/dt = wm
+%   4  motor shaft         (Jm + J_WG) dwm/dt = Te - (s/N)*tau_J - tf,   dthm/dt = wm
 %   5  gear spring         tau_J = Kg*(s*thm/N - q_J) + cg*(s*wm/N - qd_J)
+%   6  gear friction       tf = tanh(wm/fric_weps)*(fric_T0 + fric_mu*|tau_J|/N)   (motor side)
+%   7  friction feed-fwd   iq_cmd += tanh(wm/fric_weps)*(ff_T0 + ff_mu*|tau_cmd_J|/N)/Kt
+%   6 and 7 are off by default (act.fric_* = act.ff_* = 0, j2_params): the outputs are then unchanged.
 %   FOC and PMSM get the shaft speed wm (not N*qd: the gear is elastic).
 %
 %   Parameters: struct "act" in the model workspace = j2_params() + Jr, theta_m0, omega_m0.
@@ -50,8 +53,23 @@ add_block('simulink/Sinks/Out1',[m '/tau_J'],'Port','1');
 G = @(n,g) add_block('simulink/Math Operations/Gain',[m '/' n],'Gain',g);
 S = @(n,i) add_block('simulink/Math Operations/Sum',[m '/' n],'Inputs',i);
 G('torque_to_iq','1/(act.s*act.N*act.Kt)');
+% ---- 6 gear friction, 7 friction feed-forward (both 0 by default) ----
+add_block('simulink/Math Operations/Abs',[m '/fric_abs_tauJ']);
+G('fric_mu_over_N','act.fric_mu/act.N');
+add_block('simulink/Sources/Constant',[m '/fric_T0'],'Value','act.fric_T0');
+S('fric_level','++');
+G('fric_wm_scale','1/act.fric_weps');
+add_block('simulink/Math Operations/Trigonometric Function',[m '/fric_sign'],'Operator','tanh');
+add_block('simulink/Math Operations/Product',[m '/fric_torque']);
+add_block('simulink/Math Operations/Abs',[m '/ff_abs_tau']);
+G('ff_mu_over_N','act.ff_mu/act.N');
+add_block('simulink/Sources/Constant',[m '/ff_T0'],'Value','act.ff_T0');
+S('ff_level','++');
+add_block('simulink/Math Operations/Product',[m '/ff_torque']);
+G('ff_to_iq','1/act.Kt');
+S('iq_cmd_sum','++');
 % ---- 4 motor shaft ----
-S('shaft_torque','+-'); G('gear_reaction','act.s/act.N'); G('inv_Jshaft','1/(act.Jm+act.JWG)');
+S('shaft_torque','+--'); G('gear_reaction','act.s/act.N'); G('inv_Jshaft','1/(act.Jm+act.JWG)');
 add_block('simulink/Continuous/Integrator',[m '/omega_m'],'InitialCondition','act.omega_m0');
 add_block('simulink/Continuous/Integrator',[m '/theta_m'],'InitialCondition','act.theta_m0');
 % ---- 5 gear spring ----
@@ -64,7 +82,13 @@ for k = [2 3 5 6], add_block('simulink/Sinks/Terminator',sprintf('%s/diag_unused
 add_block('simulink/Signal Routing/Mux',[m '/log_mux'],'Inputs','10');
 add_block('simulink/Sinks/To Workspace',[m '/log_j2_act'],'VariableName','j2_act_log','SaveFormat','Timeseries');
 
-E = { 'tau_cmd_J/1','torque_to_iq/1'; 'torque_to_iq/1','FOC_current_ctrl/1';
+E = { 'tau_cmd_J/1','torque_to_iq/1'; 'torque_to_iq/1','iq_cmd_sum/1'; 'iq_cmd_sum/1','FOC_current_ctrl/1';
+      'tau_gear/1','fric_abs_tauJ/1'; 'fric_abs_tauJ/1','fric_mu_over_N/1'; 'fric_mu_over_N/1','fric_level/1';
+      'fric_T0/1','fric_level/2'; 'omega_m/1','fric_wm_scale/1'; 'fric_wm_scale/1','fric_sign/1';
+      'fric_sign/1','fric_torque/1'; 'fric_level/1','fric_torque/2'; 'fric_torque/1','shaft_torque/3';
+      'tau_cmd_J/1','ff_abs_tau/1'; 'ff_abs_tau/1','ff_mu_over_N/1'; 'ff_mu_over_N/1','ff_level/1';
+      'ff_T0/1','ff_level/2'; 'fric_sign/1','ff_torque/1'; 'ff_level/1','ff_torque/2';
+      'ff_torque/1','ff_to_iq/1'; 'ff_to_iq/1','iq_cmd_sum/2';
       'PMSM_dq_manual/1','FOC_current_ctrl/2'; 'PMSM_dq_manual/2','FOC_current_ctrl/3';
       'omega_m/1','FOC_current_ctrl/4';
       'FOC_current_ctrl/1','PMSM_dq_manual/1'; 'FOC_current_ctrl/2','PMSM_dq_manual/2';

@@ -1,0 +1,297 @@
+function R = run_stage4_throw(opts)
+% RUN_STAGE4_THROW  Stage 4: the baseline throw with joint-2 and joint-4 actuators.
+%   Ball release velocity and landing point, ideal torque vs actuators.
+%
+%   Input : stage3_robot/baseline_input_decel.mat (0-4 s, throw 1.5-2.1 s, release t_release_plan = 2.1 s)
+%   Cases (same names as predict_throw.py):
+%     ideal         Gen3_J2_ctc,  ctc_Jr = 0                    ideal torque on every joint
+%     act24_jr      Gen3_J24_act, ctc_Jr = [0 Jr 0 Jr 0 0 0]    24 V, Vmax 12.47 V
+%     act24_nojr    Gen3_J24_act, ctc_Jr = 0                    CTC does not know either rotor
+%     act24_jr_18V  Gen3_J24_act, as act24_jr with Vdc = 18 V   Vmax 9.35 V (joint 4 needs ~9.4 V)
+%   Every actuator starts aligned (stage3_robot/joint_actuator_init).
+%
+%   Release state, two ways (they must agree):
+%     ball  - the plant's Ball Sensor logs (ball_pos, ball_vel, world frame). After release the ball
+%             flies freely, so each sample in the first 0.1 s of flight is propagated back to
+%             t_release with gravity and the results are averaged (spread is reported).
+%     fk    - forward kinematics of robotToTest at q(t_release), qd(t_release):
+%             end-effector origin position and J(q)*qd (the ball is welded at that origin).
+%   Landing: ballistic flight (no drag) from the ball release state to the plane z = opts.zFloor
+%   (default 0 = robot base plane), checked against the logged ball_pos crossing the same plane.
+%
+%   Checks (the run stops with an error after writing the results):
+%     every case : ball and fk release speed agree within 5 mm/s (0.1 %); the logged ball near the plane lands
+%                  within 1 mm of the ballistic landing (free flight, nothing else acts on the ball)
+%     actuators  : start |tau_J - tau_cmd| < 0.5 N m in the first 50 ms, iq_cmd < Imax, gear < 70 N m,
+%                  |v| < Vmax for the 24 V cases (the 18 V case is expected to saturate: time reported)
+%
+%   opts fields (all optional)
+%     cases       default {'ideal','act24_jr','act24_nojr','act24_jr_18V'}
+%     stopTime    default 4 (the ball lands about 0.82 s after release, at 2.92 s)
+%     zFloor      landing plane height in world z, default 0
+%     solver      model parameters merged into ode23t / MaxStep 1e-3 / RelTol 1e-4 (actuator cases)
+%     convergence true: act24_jr_18V again to 2.6 s with MaxStep 2e-4 / RelTol 1e-5
+%   Output (stage4_throw/results/):
+%     stage4_throw_compare.csv   one row per case: release position/velocity/speed/angle, landing,
+%                                differences to ideal, joint errors at release, actuator peaks
+%     stage4_throw.png           joint 2/4/6 error, joint-4 voltage and current, ball flight
+%     stage4_convergence.csv     step-size check
+%     throw_<case>_out.mat       t, q, qd, tau, tcm, ball_t, ball_p, ball_v, act_t, act_log, act4_t, act4_log
+%   Compare with the Python prediction results/predict_throw.csv (python stage4_throw/predict_throw.py).
+here = fileparts(mfilename('fullpath'));
+s3 = fullfile(here,'..','stage3_robot');
+addpath(s3); addpath(fullfile(here,'..','stage1_motor'));
+if nargin < 1, opts = struct(); end
+d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTime', 4, 'zFloor', 0, ...
+           'solver', struct(), 'convergence', true);
+fn = fieldnames(d);
+for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
+S = load(fullfile(s3,'baseline_input_decel.mat'));
+tr = S.t_release_plan;
+rd = fullfile(here,'results'); if ~exist(rd,'dir'), mkdir(rd); end
+
+actP = struct('SolverName','ode23t', 'MaxStep','1e-3', 'RelTol','1e-4', 'Refine','1');
+f = fieldnames(opts.solver); for k = 1:numel(f), actP.(f{k}) = opts.solver.(f{k}); end
+
+C = struct([]);
+for ic = 1:numel(opts.cases)
+    tag = opts.cases{ic};
+    r = run_case(tag, S, opts, actP, s3);
+    r = release_and_landing(r, tr, opts.zFloor);
+    fprintf('[%d/%d] %-13s %5.0f s  release %.4f m/s at %.3f deg, landing x %.4f m y %.4f m\n', ic, ...
+        numel(opts.cases), tag, r.runtime, r.rel.speed, r.rel.angle, r.land(1), r.land(2));
+    save(fullfile(rd,['throw_' tag '_out.mat']), '-struct', 'r');
+    if isempty(C), C = r; else, C(end+1) = r; end %#ok<AGROW>
+end
+
+% ---------------- table ----------------
+I = C(find(strcmp({C.tag},'ideal'),1));
+qref = @(t) rs(S.q_cmd.Time, rows7(S.q_cmd.Data), t);
+okAll = true; msgs = {};
+T = table();
+for ic = 1:numel(C)
+    r = C(ic);
+    er = qref(tr).' - r.q_rel;
+    th = r.t >= 1.5 & r.t <= tr;
+    e = qref(r.t) - r.q;
+    row = table(string(r.tag), r.rel.p(1), r.rel.p(2), r.rel.p(3), r.rel.v(1), r.rel.v(2), r.rel.v(3), ...
+        r.rel.speed, r.rel.angle, r.flight, r.land(1), r.land(2), ...
+        'VariableNames', {'Case','rel_x_m','rel_y_m','rel_z_m','rel_vx_m_s','rel_vy_m_s','rel_vz_m_s', ...
+        'rel_speed_m_s','rel_angle_deg','flight_s','land_x_m','land_y_m'});
+    if ~isempty(I)
+        dl = norm(r.land(1:2) - I.land(1:2))*sign(r.land(1) - I.land(1) + eps);
+        row.dLand_vs_ideal_mm = 1e3*dl;
+        row.dSpeed_vs_ideal_pct = 100*(r.rel.speed/I.rel.speed - 1);
+    end
+    row.e2_rel_mrad = 1e3*er(2); row.e4_rel_mrad = 1e3*er(4); row.e6_rel_mrad = 1e3*er(6);
+    row.emax_throw_mrad = 1e3*max(abs(e(th,:)),[],'all');
+    row.fk_vs_ball_speed_mm_s = 1e3*abs(r.fk.speed - r.rel.speed);
+    row.ball_backfit_spread_mm_s = 1e3*r.rel.spread;
+    row.logged_vs_ballistic_land_mm = 1e3*r.landLogErr;
+    c1 = row.fk_vs_ball_speed_mm_s < 5 && (isnan(r.landLogErr) || r.landLogErr < 1e-3);
+    if ~c1, msgs{end+1} = sprintf('%s: ball log and kinematics disagree (%.3g mm/s, landing %.3g mm)', ...
+            r.tag, row.fk_vs_ball_speed_mm_s, row.logged_vs_ballistic_land_mm); end %#ok<AGROW>
+    okAll = okAll && c1;
+    [k2, ok2, m2] = actuator_checks(r, r.act_t, r.act_log, 2);
+    [k4, ok4, m4] = actuator_checks(r, r.act4_t, r.act4_log, 4);
+    okAll = okAll && ok2 && ok4; msgs = [msgs, m2, m4]; %#ok<AGROW>
+    row.J2_iq_peak_A = k2.iq; row.J2_v_peak_V = k2.v; row.J2_tauJ_peak_Nm = k2.tau;
+    row.J4_iq_peak_A = k4.iq; row.J4_v_peak_V = k4.v; row.J4_tauJ_peak_Nm = k4.tau;
+    row.J4_vsat_ms = k4.vsat_ms; row.J4_start_Nm = k4.start; row.J4_rpm_peak = k4.rpm;
+    row.runtime_s = r.runtime;
+    T = [T; row]; %#ok<AGROW>
+end
+disp(T);
+writetable(T, fullfile(rd,'stage4_throw_compare.csv'));
+
+% ---------------- figure ----------------
+fg = figure('Visible','off','Position',[50 50 1100 1250]); tiledlayout(6,1);
+col = lines(7);
+for jj = [2 4 6]
+    nexttile; hold on;
+    for ic = 1:numel(C)
+        e = qref(C(ic).t) - C(ic).q;
+        plot(C(ic).t, 1e3*e(:,jj), 'Color', col(ic,:));
+    end
+    xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel(sprintf('e_%d (mrad)', jj));
+    if jj == 2
+        legend(strrep({C.tag},'_','\_'), 'Location','best');
+        title('Throw: ideal torque vs joint-2/4 actuators (release at the dotted line)');
+    end
+end
+nexttile; hold on;
+for ic = 1:numel(C), if ~isempty(C(ic).act4_log), plot(C(ic).act4_t, C(ic).act4_log(:,6), 'Color', col(ic,:)); end, end
+yline(0.9*24/sqrt(3), '--'); yline(0.9*18/sqrt(3), ':'); xline(tr,'k:'); xlim([1.4 2.6]); grid on;
+ylabel('joint-4 |v| (V)');
+nexttile; hold on;
+for ic = 1:numel(C), if ~isempty(C(ic).act4_log), plot(C(ic).act4_t, C(ic).act4_log(:,2), 'Color', col(ic,:)); end, end
+xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel('joint-4 i_q (A)'); xlabel('time (s)');
+nexttile; hold on;
+for ic = 1:numel(C)
+    r = C(ic); s = linspace(0, r.flight, 100)';
+    P = r.rel.p(:)' + s*r.rel.v(:)' + 0.5*s.^2*[0 0 -9.81];
+    plot(P(:,1), P(:,3), 'Color', col(ic,:));
+    plot(r.land(1), opts.zFloor, 'o', 'Color', col(ic,:));
+end
+grid on; xlabel('x (m)'); ylabel('z (m)'); title('Ball flight after release');
+exportgraphics(fg, fullfile(rd,'stage4_throw.png'), 'Resolution',130); close(fg);
+
+% ---------------- step-size check ----------------
+Cv = [];
+ia = find(strcmp({C.tag}, 'act24_jr_18V'), 1);
+if opts.convergence && ~isempty(ia)
+    fine = actP; fine.MaxStep = '2e-4'; fine.RelTol = '1e-5';
+    o2 = opts; o2.stopTime = 2.6;
+    F = run_case('act24_jr_18V', S, o2, fine, s3);
+    F = release_and_landing(F, tr, opts.zFloor);
+    a = C(ia);
+    Cv = table(string(actP.MaxStep), 1e3*abs(a.rel.speed - F.rel.speed), 1e3*norm(a.land(1:2) - F.land(1:2)), ...
+        1e3*max(abs(a.q_rel - F.q_rel)), 'VariableNames', {'MaxStep_used','dSpeed_mm_s','dLand_mm','dQrel_mrad'});
+    disp(Cv); writetable(Cv, fullfile(rd,'stage4_convergence.csv'));
+    if Cv.dLand_mm >= 0.5
+        warning('Step size matters: landing moves %.3g mm with a 5x smaller step. Use a smaller MaxStep.', Cv.dLand_mm);
+    end
+end
+
+R = struct('table', T, 'cases', C, 'convergence', Cv);
+assert(okAll, 'Stage-4 check failed:\n  %s', strjoin(msgs, '\n  '));
+fprintf('PASS: release state consistent, actuators start aligned and stay inside current and gear limits.\n');
+end
+
+% =====================================================================================
+function r = run_case(tag, S, opts, actP, s3)
+switch tag
+    case 'ideal', m = 'Gen3_J2_ctc';
+    otherwise,    m = 'Gen3_J24_act';
+end
+ensure_stage3_model(m);
+if ~bdIsLoaded(m), load_system(fullfile(s3,[m '.slx'])); end
+in = Simulink.SimulationInput(m);
+for v = {'q_cmd','qd_cmd','qdd_cmd','t_release_plan'}, in = in.setVariable(v{1}, S.(v{1})); end
+in = in.setModelParameter('StopTime', num2str(opts.stopTime));
+if strcmp(tag,'ideal')
+    jr = zeros(7,1);
+    in = in.setVariable('ctc_Jr', jr, 'Workspace', m);
+    in = in.setModelParameter('OutputOption','RefineOutputTimes', 'Refine','10');
+else
+    mw = get_param(m,'ModelWorkspace');
+    jr = mw.getVariable('ctc_Jr'); jr = jr(:);           % [0 Jr 0 Jr 0 0 0]
+    if strcmp(tag,'act24_nojr'), jr = zeros(7,1); end
+    [act,  tau0] = joint_actuator_init(m, S, jr, 2, 'act');
+    [act4, ~   ] = joint_actuator_init(m, S, jr, 4, 'act4');
+    if endsWith(tag,'_18V')
+        act.Vdc = 18;  act.Vmax  = 0.9*act.Vdc/sqrt(3);
+        act4.Vdc = 18; act4.Vmax = 0.9*act4.Vdc/sqrt(3);
+    end
+    in = in.setVariable('act', act, 'Workspace', m);
+    in = in.setVariable('act4', act4, 'Workspace', m);
+    in = in.setVariable('ctc_Jr', jr, 'Workspace', m);
+    f = fieldnames(actP); for k = 1:numel(f), in = in.setModelParameter(f{k}, actP.(f{k})); end
+    fprintf('%s: ctc_Jr(2) %.3f, ctc_Jr(4) %.3f, Vmax %.2f V, tau0(2) %.3f, tau0(4) %.3f N m ... ', ...
+        tag, jr(2), jr(4), act4.Vmax, tau0(2), tau0(4));
+end
+try   % do not open Mechanics Explorer (much faster, results unchanged); skip if the release lacks it
+    get_param(m,'SimMechanicsOpenEditorOnUpdate');
+    in = in.setModelParameter('SimMechanicsOpenEditorOnUpdate','off');
+catch
+end
+tk = tic; out = sim(in); rt = toc(tk);
+
+r = struct('tag', tag, 'model', m, 'jr', jr, 'runtime', rt, 'Vmax', NaN, 'Imax', NaN);
+if ~strcmp(tag,'ideal'), r.Vmax = act4.Vmax; r.Imax = act4.Imax; end   % same hardware on joints 2 and 4
+r.t   = out.q_actual.Time;
+r.q   = rows7(out.q_actual.Data);
+r.qd  = rows7(out.qd_actual.Data);
+r.tau = rs(out.tau_applied.Time, rows7(out.tau_applied.Data), r.t);
+r.tcm = rs(out.tau_joint.Time, rows7(out.tau_joint.Data), r.t);
+r.ball_t = out.ball_pos.Time; r.ball_p = rowsN(out.ball_pos.Data, 3);
+r.ball_vt = out.ball_vel.Time; r.ball_v = rowsN(out.ball_vel.Data, 3);
+[r.act_t, r.act_log]   = act_log(out, 'j2_act_log');
+[r.act4_t, r.act4_log] = act_log(out, 'j4_act_log');
+% kinematics for the fk release check
+mw = get_param(m,'ModelWorkspace');
+rb = copy(mw.getVariable('robotToTest')); rb.DataFormat = 'column';
+r.robot = rb;
+end
+
+function r = release_and_landing(r, tr, zf)
+g = [0 0 -9.81];
+r.q_rel  = rs(r.t, r.q, tr).';  r.q_rel = r.q_rel(:);
+r.qd_rel = rs(r.t, r.qd, tr).'; r.qd_rel = r.qd_rel(:);
+% (1) ball log: back-propagate free-flight samples in (tr, tr + 0.1] to tr
+k = r.ball_vt > tr + 1e-6 & r.ball_vt <= tr + 0.1;
+tau = r.ball_vt(k) - tr;
+vb = r.ball_v(k,:) - tau*g;
+kp = r.ball_t > tr + 1e-6 & r.ball_t <= tr + 0.1;
+taup = r.ball_t(kp) - tr;
+vfit = mean(vb, 1);
+pb = r.ball_p(kp,:) - taup*vfit - 0.5*taup.^2*g;
+rel.p = mean(pb, 1); rel.v = vfit;
+rel.spread = max(vecnorm(vb - vfit, 2, 2));
+rel.speed = norm(rel.v); rel.angle = atan2d(rel.v(3), hypot(rel.v(1), rel.v(2)));
+r.rel = rel;
+% (2) forward kinematics at q(tr), qd(tr)
+ee = r.robot.BodyNames{end};
+Tm = getTransform(r.robot, r.q_rel, ee);
+Jg = geometricJacobian(r.robot, r.q_rel, ee);
+fk.p = Tm(1:3,4).'; fk.v = (Jg(4:6,:)*r.qd_rel).'; fk.speed = norm(fk.v); fk.ee = ee;
+r.fk = fk;
+% landing: ballistic from the ball release state, and the logged ball crossing z = zf
+a = 0.5*g(3); b = rel.v(3); c = rel.p(3) - zf;
+r.flight = (-b - sqrt(b^2 - 4*a*c))/(2*a);
+r.land = rel.p + rel.v*r.flight + 0.5*g*r.flight^2;
+r.landLogErr = NaN;
+after = find(r.ball_t > tr);
+i1 = after(find(r.ball_p(after,3) < zf, 1));
+if ~isempty(i1) && i1 > after(1)
+    % last logged sample above the plane, propagated to the plane with its own logged velocity
+    % (exact for free flight, whatever the solver step)
+    i0 = i1 - 1; p0 = r.ball_p(i0,:); v0 = rs(r.ball_vt, r.ball_v, r.ball_t(i0));
+    tf = (-v0(3) - sqrt(v0(3)^2 - 4*a*(p0(3) - zf)))/(2*a);
+    pl = p0 + v0*tf + 0.5*g*tf^2;
+    r.landLogErr = norm(pl(1:2) - r.land(1:2));
+end
+end
+
+function [k, ok, msgs] = actuator_checks(r, ta, L, J)
+% L columns: iq_cmd iq id vd vq |v| wm Te tau_J deflection
+k = struct('start',NaN,'iq',NaN,'v',NaN,'tau',NaN,'vsat_ms',NaN,'rpm',NaN);
+ok = true; msgs = {};
+if isempty(L), return; end
+tcm = rs(r.t, r.tcm(:,J), ta);
+st = ta <= 0.05;
+sat = L(:,6) >= r.Vmax - 1e-3;
+dt = diff(ta);
+k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', max(L(:,6)), ...
+           'tau', max(abs(L(:,9))), 'vsat_ms', 1e3*sum(dt(sat(1:end-1))), ...
+           'rpm', max(abs(L(:,7)))*60/(2*pi));
+vOK = k.v < r.Vmax - 1e-3 || endsWith(r.tag, '_18V');
+c = { k.start < 0.5,  sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, k.start);
+      k.iq < r.Imax,  sprintf('%s joint %d: iq_cmd reaches the %.1f A limit', r.tag, J, r.Imax);
+      vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, r.Vmax, k.vsat_ms);
+      k.tau < 70,     sprintf('%s joint %d: gear torque %.1f N m above 70 N m', r.tag, J, k.tau) };
+ok = all([c{:,1}]); msgs = c(~[c{:,1}], 2)';
+end
+
+function [t, L] = act_log(out, name)
+% actuator log (10 columns) or empty when the model has no such actuator
+t = []; L = [];
+if any(strcmp(out.who, name))
+    ts = out.(name); t = ts.Time; L = squeeze(ts.Data);
+    if size(L,1) ~= numel(t), L = L.'; end
+end
+end
+
+function d = rows7(d), d = rowsN(d, 7); end
+
+function d = rowsN(d, n)
+% timeseries data [N x n] or [n x 1 x N] -> [N x n]
+if ndims(d) == 3, d = reshape(permute(d,[3 1 2]), size(d,3), []); end
+if size(d,2) ~= n && size(d,1) == n, d = d.'; end
+end
+
+function y = rs(t, d, tq)
+% resample rows of d (on t) to times tq; duplicate time stamps dropped (last value kept)
+[tu, iu] = unique(t, 'last');
+y = interp1(tu, d(iu,:), tq, 'linear', 'extrap');
+end

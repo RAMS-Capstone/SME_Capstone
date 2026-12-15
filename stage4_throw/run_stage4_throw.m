@@ -31,6 +31,9 @@ function R = run_stage4_throw(opts)
 %     every case : ball and fk release speed agree within 5 mm/s (0.1 %); the logged ball near the plane lands
 %                  within 1 mm of the ballistic landing (free flight, nothing else acts on the ball)
 %     actuators  : start |tau_J - tau_cmd| < 0.5 N m in the first 50 ms, iq_cmd < Imax, gear < 70 N m,
+%                  (friction cases: at the first sample only - an uncompensated friction torque is a real
+%                  tau_J - tau_cmd difference from the first motion on, not a start misalignment;
+%                  the 50 ms value is still reported as J4_start_Nm)
 %                  |v| < Vmax for the 24 V cases (the 18 V case is expected to saturate: time reported)
 %
 %   opts fields (all optional)
@@ -301,7 +304,9 @@ k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', ma
            'tau', max(abs(L(:,9))), 'vsat_ms', 1e3*sum(dt(sat(1:end-1))), ...
            'rpm', max(abs(L(:,7)))*60/(2*pi));
 vOK = k.v < r.Vmax - 1e-3 || endsWith(r.tag, '_18V');
-c = { k.start < 0.5,  sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, k.start);
+kst = k.start;
+if startsWith(r.tag, 'act24_fric'), kst = abs(L(1,9) - tcm(1)); end   % alignment at t = 0 only
+c = { kst < 0.5,      sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, kst);
       k.iq < r.Imax,  sprintf('%s joint %d: iq_cmd reaches the %.1f A limit', r.tag, J, r.Imax);
       vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, r.Vmax, k.vsat_ms);
       k.tau < 70,     sprintf('%s joint %d: gear torque %.1f N m above 70 N m', r.tag, J, k.tau) };

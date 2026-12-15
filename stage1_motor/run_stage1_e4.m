@@ -1,91 +1,110 @@
-function T = run_stage1_e4(opts)
-% RUN_STAGE1_E4  E4: drive the stage-1 motor with the baseline throw (joint 2), 24 V and 18 V.
-%   Rebuilt 2026-12-15 from the description in results/README.md (the script that produced
-%   results/stage1_e4_summary.csv on 2026-12-02 is not in the repository). Run it and compare:
-%   the committed summary has iq_cmd peak 10.04 A, |v| peak 8.08 V (t = 2.075 s), no voltage limit.
-%
-%   Conversion (same as analysis/candidate_sizing_j2.py), per 1 ms sample of the joint-2 trace:
-%     alpha   = d(qd)/dt (numerical gradient)
-%     T_load  = tau/(N*eta_f) when driving (P = tau*qd > 1e-3 W), tau*eta_b/N when regenerating,
-%               tau/(N*eta_f) when static
-%     Tm      = T_load + (Jm + J_WG)*N*alpha             (motor-side rotor + wave generator inertia)
-%     iq_cmd  = s*Tm/Kt,  wm = s*N*qd                      (stage-2 sign convention, s = -1)
-%   Fed into J2_PMSM_Stage1 with free_rotor = 0 (speed imposed). The input ports have Interpolate off,
-%   so each 1 ms sample is held until the next one.
-%
-%   opts fields (optional)
-%     eta     [eta_f eta_b], default [0.7 0.7] (2026-12-02 E4). [1 1] = lossless, the same torque-to-
-%             current conversion as the stage-2..4 actuator models (no gear friction there).
-%     trace   default ../data/joint2_baseline_trace_1ms.csv
-%     tag     output name, default 'stage1_e4_rerun' -> results/<tag>_summary.csv, <tag>_throw_drive.png
-%             (the 2026-12-02 files stage1_e4_summary.csv / stage1_e4_throw_drive.png are kept for comparison)
-%
-%   Summary columns: case, Vdc, Vmax, iq_cmd peak / RMS, iq tracking error (max, RMS, max away from
-%   command steps), |v| peak (V, % of limit, time), time on the voltage limit, max |iq| (overcurrent
-%   monitor), number and times of command steps (|d iq_cmd| > 1 A per sample).
+function S = run_stage1_e4(eta)
+% RUN_STAGE1_E4  Drive the stage-1 motor with the real throw current (E4-2, 2026-12-02 request).
+%   Original: e4_motor_drive.m by 희수 (2026-12-02, produced results/stage1_e4_summary.csv and
+%   stage1_e4_throw_drive.png). Added to the repository 2026-12-15 with only these changes:
+%     - file locations: model J2_PMSM_Stage1 from the MATLAB path or results/ (built if missing),
+%       trace from ../data, outputs written to results/ with the committed file names
+%     - optional input eta = [eta_f eta_b] (default [0.7 0.7], the original); [1 1] = lossless, the same
+%       torque-to-current conversion as the stage-2..4 actuator models. Other eta -> file names _eta<f>_<b>
+%   Note: the input timeseries are linear, but the model's input ports have Interpolate off, so each 1 ms
+%   sample is held. wm_check_maxdiff (~1 rad/s) compares that held speed with the linearly interpolated
+%   trace, so it measures the hold, not a model error.
+%   Joint torque/speed (1 ms trace) -> motor iq command and motor speed, exactly as
+%   analysis/candidate_sizing_j2.py does it (eta_f = eta_b = 0.7, 25 C, rotor + WG inertia term),
+%   then the stage-2 sign convention: iq_cmd = s*Tm/Kt, wm = s*N*qd, s = -1.
+%   Model: J2_PMSM_Stage1 (built by the unmodified build_stage1_pmsm in regress/), free_rotor = 0.
+%   Cases: 24 V and 18 V (Vmax 0.9*Vdc/sqrt3), PI gains unchanged.
+if nargin < 1, eta = [0.7 0.7]; end
 here = fileparts(mfilename('fullpath'));
-if nargin < 1, opts = struct(); end
-d = struct('eta', [0.7 0.7], 'trace', fullfile(here,'..','data','joint2_baseline_trace_1ms.csv'), ...
-           'tag', 'stage1_e4_rerun');
-f = fieldnames(d); for k = 1:numel(f), if ~isfield(opts,f{k}), opts.(f{k}) = d.(f{k}); end, end
-rd = fullfile(here,'results'); if ~exist(rd,'dir'), mkdir(rd); end
+rd = fullfile(here,'results');
+tag = 'stage1_e4';
+if ~isequal(eta, [0.7 0.7]), tag = sprintf('stage1_e4_eta%g_%g', eta(1), eta(2)); end
 m = 'J2_PMSM_Stage1';
 if ~bdIsLoaded(m)
     if exist(m, 'file') == 4, load_system(m);
     elseif isfile(fullfile(rd,[m '.slx'])), load_system(fullfile(rd,[m '.slx']));
     else, build_stage1_pmsm; load_system(m); end
 end
-
-D = readtable(opts.trace);
-t = D.Time_s; tau = D.TorqueApplied_Nm; w = D.ActualVelocity_rad_s;
 p0 = j2_params();
-alpha = gradient(w, t);
-P = tau.*w;
-drive = P > 1e-3; regen = P < -1e-3;
-Tload = tau/(p0.N*opts.eta(1));
-Tload(regen) = tau(regen)*opts.eta(2)/p0.N;
-Tm = Tload + (p0.Jm + p0.JWG)*p0.N*alpha;
-iq_cmd = p0.s*Tm/p0.Kt;
-wm = p0.s*p0.N*w;
-steps = find(abs(diff(iq_cmd)) > 1) + 1;             % efficiency switch drive <-> regen gives a jump
 
-rows = {}; f1 = figure('Visible','off','Position',[50 50 1100 800]); tiledlayout(3,1);
-for vdc = [24 18]
-    p = p0; p.Vdc = vdc; p.Vmax = 0.9*vdc/sqrt(3);
-    u1 = setinterpmethod(timeseries(iq_cmd, t),'zoh');
-    u2 = setinterpmethod(timeseries(wm, t),'zoh');
+% ---------------- joint -> motor (candidate_sizing_j2.py, motor ECi52_180W_24V_574741, N = 100) ----
+T = readtable(fullfile(here,'..','data','joint2_baseline_trace_1ms.csv'));
+t = T.Time_s; tau = T.TorqueApplied_Nm; w = T.ActualVelocity_rad_s;
+keep = [true; diff(t) > 1e-9]; t = t(keep); tau = tau(keep); w = w(keep);
+alpha = gradient(w, t);                            % same as numpy.gradient on a uniform grid
+N = p0.N; eta_f = eta(1); eta_b = eta(2); P_STATIC = 1e-3;
+Jm = p0.Jm + p0.JWG;                               % 170e-7 + 0.079e-4 (script: m["J"] + J_WG)
+P = tau.*w; drive = P > P_STATIC; regen = P < -P_STATIC;
+T_load = tau./(N*eta_f);                           % drive and static (conservative)
+T_load(regen) = tau(regen)*eta_b/N;
+Tm = T_load + Jm*N*alpha;                          % joint-sign motor torque, as in the script
+iq_mag_script = Tm/p0.Kt;                          % script's iq (no sign convention)
+s = p0.s;
+iq_cmd = s*Tm/p0.Kt;                               % stage-2 convention
+wm = s*N*w;
+conv.iq_peak_abs_A = max(abs(iq_cmd));
+conv.iq_peak_t_s = t(find(abs(iq_cmd) == conv.iq_peak_abs_A, 1));
+conv.iq_rms_A = sqrt(trapz(t, iq_cmd.^2)/(t(end)-t(1)));
+conv.iq_end_A = iq_cmd(end); conv.iq_end_script_A = iq_mag_script(end);
+conv.wm_peak_abs_rad_s = max(abs(wm)); conv.wm_peak_rpm = conv.wm_peak_abs_rad_s*60/(2*pi);
+conv.alpha_peak_rad_s2 = max(abs(alpha)); conv.n_samples = numel(t);
+disp(conv); writetable(struct2table(conv),fullfile(rd,[tag '_conversion_check.csv']));
+writetable(table(t, tau, w, alpha, Tm, iq_cmd, wm, 'VariableNames', ...
+   {'Time_s','tau_joint_Nm','qd_rad_s','qdd_est_rad_s2','Tm_jointsign_Nm','iq_cmd_A','wm_rad_s'}), fullfile(rd,[tag '_input_1ms.csv']));
+
+% ---------------- run the motor ----------------
+cases = {'24V', 24; '18V', 18};
+S = table(); logs = struct();
+for k = 1:size(cases,1)
+    p = p0; p.Vdc = cases{k,2}; p.Vmax = 0.9*p.Vdc/sqrt(3);
+    u1 = timeseries(iq_cmd, t); u2 = timeseries(wm, t);   % linear interpolation between 1 ms samples
     ds = Simulink.SimulationData.Dataset; ds = ds.addElement(u1,'iq_cmd'); ds = ds.addElement(u2,'wm_imposed');
     in = Simulink.SimulationInput(m); in = in.setExternalInput(ds);
-    in = in.setVariable('free_rotor', 0, 'Workspace', m);
-    in = in.setVariable('p', p, 'Workspace', m);
-    in = in.setModelParameter('StopTime', num2str(t(end)));
-    tk = tic; out = sim(in); rt = toc(tk);
-    tl = out.stage1_log.Time; L = out.stage1_log.Data;
-    iq = L(:,2); iqr = L(:,8); vmag = L(:,11); vqr = L(:,10); vdr = L(:,9);
-    err = iqr - iq;
-    near = false(size(tl));
-    for k = steps(:)', near = near | abs(tl - t(k-1)) <= 2e-3; end
-    [vpk, iv] = max(vmag);
-    lim = hypot(vdr, vqr) > p.Vmax + 1e-6;
-    dtl = diff(tl);
+    in = in.setVariable('p',p,'Workspace',m); in = in.setVariable('free_rotor',0,'Workspace',m);
+    in = in.setModelParameter('StopTime',num2str(t(end)));
+    tic; out = sim(in); el = toc;
+    tl = out.stage1_log.Time; d = out.stage1_log.Data;
+    id = d(:,1); iq = d(:,2); Te = d(:,3); wml = d(:,4); vd = d(:,5); vq = d(:,6);
+    iqr = d(:,8); vdr = d(:,9); vqr = d(:,10); vmag = d(:,11);
+    e = iq - iqr; dt = diff(tl);
+    x = struct(); x.case = string(cases{k,1}); x.Vdc = p.Vdc; x.Vmax_V = p.Vmax;
+    x.Kp = p.Kp; x.Ki = p.Ki; x.Kaw = p.Kaw; x.Imax_A = p.Imax; x.sim_s = el; x.n_points = numel(tl);
+    x.iq_err_max_A = max(abs(e)); x.iq_err_max_t_s = tl(find(abs(e) == x.iq_err_max_A, 1));
+    x.iq_err_rms_A = sqrt(sum(0.5*(e(1:end-1).^2 + e(2:end).^2).*dt)/(tl(end)-tl(1)));
+    jumps = t([false; abs(diff(iq_cmd)) > 0.5]);           % command steps (efficiency-branch switch)
+    nearj = false(size(tl)); for tj = jumps', nearj = nearj | (tl >= tj - 2e-3 & tl <= tj + 2e-3); end
+    x.n_cmd_steps = numel(jumps); x.cmd_step_times_s = strjoin(string(jumps'), ' ');
+    ex = abs(e); ex(nearj) = 0;
+    x.iq_err_max_excl_steps_A = max(ex); x.iq_err_max_excl_steps_t_s = tl(find(ex == x.iq_err_max_excl_steps_A, 1));
+    x.id_max_abs_A = max(abs(id));
+    x.vmag_max_V = max(vmag); x.vmag_max_pct_of_limit = x.vmag_max_V/p.Vmax*100;
+    x.vmag_max_t_s = tl(find(vmag == x.vmag_max_V, 1));
+    sat = abs(vqr - vq) > 1e-3 | abs(vdr - vd) > 1e-3;
+    x.vlimit_active_ms = sum(dt.*sat(1:end-1))*1e3;
+    if any(sat), x.vlimit_first_s = tl(find(sat,1)); x.vlimit_last_s = tl(find(sat,1,'last'));
+    else, x.vlimit_first_s = NaN; x.vlimit_last_s = NaN; end
     oc = overcurrent_report(tl, iq, p.Imax);
-    rows(end+1,:) = {sprintf('%dV',vdc), vdc, p.Vmax, opts.eta(1), opts.eta(2), rt, numel(tl), ...
-        max(abs(iqr)), sqrt(mean(iq_cmd.^2)), max(abs(err)), sqrt(trapz(tl, err.^2)/(tl(end)-tl(1))), ...
-        max([0; abs(err(~near))]), numel(steps), strjoin(compose('%.3f', t(steps-1)'), ' '), ...
-        vpk, 100*vpk/p.Vmax, tl(iv), 1e3*sum(dtl(lim(1:end-1))), oc.max_abs_iq_A, oc.time_over_ms}; %#ok<AGROW>
-    nexttile(1); hold on; plot(tl, iq, 'DisplayName', sprintf('iq %d V', vdc));
-    nexttile(2); hold on; plot(tl, vmag, 'DisplayName', sprintf('|v| %d V', vdc)); yline(p.Vmax, ':');
-    nexttile(3); hold on; plot(tl, err, 'DisplayName', sprintf('iq_{ref} - iq %d V', vdc));
+    x.oc_max_abs_iq_A = oc.max_abs_iq_A; x.oc_time_over_ms = oc.time_over_ms; x.oc_first_over_s = oc.first_over_s;
+    Tcmd = p.Kt*iqr; eT = Te - Tcmd;                       % motor-side torque, command vs produced
+    x.Te_err_max_Nm = max(abs(eT));
+    x.Te_err_rms_Nm = sqrt(sum(0.5*(eT(1:end-1).^2 + eT(2:end).^2).*dt)/(tl(end)-tl(1)));
+    x.Te_err_max_jointequiv_Nm = x.Te_err_max_Nm*N;        % x N, no efficiency
+    x.wm_check_maxdiff = max(abs(wml - interp1(t, wm, tl)));
+    S = [S; struct2table(x)]; %#ok<AGROW>
+    logs.(['c' cases{k,1}]) = struct('t',tl,'iq',iq,'iqr',iqr,'vmag',vmag,'Vmax',p.Vmax,'wm',wml,'e',e);
+    fprintf('%s done: %d points, %.1f s\n', cases{k,1}, numel(tl), el);
 end
-nexttile(1); plot(t, iq_cmd, 'k:', 'DisplayName', 'iq_{cmd}'); grid on; ylabel('A'); legend('Location','best');
-title(sprintf('E4: baseline throw (joint 2) into the stage-1 motor, \\eta_f = %.2g, \\eta_b = %.2g', opts.eta));
-nexttile(2); grid on; ylabel('V'); legend('Location','best');
-nexttile(3); grid on; ylabel('A'); xlabel('time (s)'); legend('Location','best');
-exportgraphics(f1, fullfile(rd,[opts.tag '_throw_drive.png']), 'Resolution', 130); close(f1);
-T = cell2table(rows, 'VariableNames', {'case','Vdc','Vmax_V','eta_f','eta_b','sim_s','n_points', ...
-    'iq_cmd_peak_A','iq_cmd_rms_A','iq_err_max_A','iq_err_rms_A','iq_err_max_excl_steps_A', ...
-    'n_cmd_steps','cmd_step_times_s','vmag_max_V','vmag_max_pct_of_limit','vmag_max_t_s', ...
-    'vlimit_active_ms','oc_max_abs_iq_A','oc_time_over_ms'});
-disp(T);
-writetable(T, fullfile(rd,[opts.tag '_summary.csv']));
+disp(S); writetable(S,fullfile(rd,[tag '_summary.csv']));
+
+% ---------------- figures ----------------
+a = logs.c24V; b = logs.c18V;
+f = figure('Visible','off','Position',[50 50 1100 1000]); tiledlayout(4,1);
+nexttile; plot(t, iq_cmd, 'k', a.t, a.iq, '--', b.t, b.iq, ':'); grid on; ylabel('iq (A)');
+legend('command','actual 24 V','actual 18 V','Location','best'); title('E4: joint-2 throw current into the stage-1 motor (speed imposed)');
+nexttile; plot(a.t, a.e, b.t, b.e); grid on; ylabel('iq - iq_{cmd} (A)'); legend('24 V','18 V');
+nexttile; plot(a.t, a.vmag, b.t, b.vmag); yline(a.Vmax,'b:'); yline(b.Vmax,'r:'); grid on; ylabel('|v| (V)');
+legend('24 V','18 V','limit 24 V','limit 18 V','Location','best');
+nexttile; plot(t, wm*60/(2*pi)); grid on; ylabel('\omega_m (rpm)'); xlabel('time (s)');
+exportgraphics(f,fullfile(rd,[tag '_throw_drive.png']),'Resolution',130); close(f);
+close_system(m,0);
 end

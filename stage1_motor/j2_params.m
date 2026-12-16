@@ -26,6 +26,8 @@ wc      = 2*pi*1000;                  % [A] current-loop bandwidth 1 kHz
 p.Kp    = wc*p.Lq;                    % [C] V/A   (pole-zero cancellation design)
 p.Ki    = wc*p.Rs;                    % [C] V/(A*s)
 p.Kaw   = p.Ki/p.Kp;                  % [C] back-calculation anti-windup gain, 1/s
+p.Ts_i  = 40e-6;                      % [A] digital current loop period (EPOS4 class 25 kHz), used only by the
+                                      %     digital models (stage4_throw/build_stage4_digital); continuous otherwise
 
 % ---------------- gear (used from stage 2) ----------------
 p.N     = 100;                        % [M]
@@ -34,6 +36,7 @@ p.s     = -1;                         % [M] CS fixed, FS output -> output oppose
 p.Kg    = 1.4e4;                      % [M] torsional stiffness K2, N*m/rad (K1 1.0e4, K3 1.6e4)
 p.zeta_g= 0.05;                       % [A] gear-mode damping ratio (no maker data)
 p.cg    = 2*p.zeta_g*sqrt(p.Kg*p.N^2*(p.Jm+p.JWG));   % [C] N*m*s/rad, joint side
+p.tau_lim = 70;                       % [M] gear torque check in stage 4 (CSG-17-100 limit used since stage 3)
 % gear friction at the motor shaft: tf = tanh(wm/fric_weps)*(fric_T0 + fric_mu*|tau_J|/N)  (stage 2 actuator)
 %   off by default.  Friction cases (stage4_throw/run_stage4_throw.m): fric_T0 = 0.029 N*m [M] HD CSG-2A
 %   catalogue Table 32.2, no-load starting torque size 17 i=100 = 2.9 Ncm (running torque at speed is higher,

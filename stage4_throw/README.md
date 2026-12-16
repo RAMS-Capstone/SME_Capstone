@@ -208,6 +208,43 @@ CTC는 Kp = 100, Kd = 20(오차 고유진동수 ωn = 10 rad/s, 1.6 Hz)이다. �
   | --- | --- | --- |
   | 관절 2 (M22 ≈ 1.25) | **14.5 rad/s** | 17.3 rad/s |
   | 관절 4 (M44 ≈ 0.23) | 25 rad/s | 51.5 rad/s |
+  | 관절 6 (M66 ≈ 0.01, 2026-12-16 소형 액추에이터) | 67.5 rad/s | 안정 |
+
+  1 kHz 디지털 CTC(1샘플 지연, 후진 차분 속도)로 바꿔도 한계는 거의 같다: 관절 2 15.0, 관절 4 26.5, 관절 6 74.8 rad/s (`docs/07` 5절).
 
   Python 시뮬레이션에서도 ωn = 16에서 떨림이 자라기 시작하고 20에서 발진한다. 지금 게인(10)은 한계의 약 70 %다.
 - **결론:** 지금 게인은 이 탄성 액추에이터에서 안정하게 쓸 수 있는 범위 안에 있다. 92 mm와 마찰 결과는 "이 액추에이터로 쓸 수 있는 게인에서의 값"이라고 말하면 된다. 게인을 올리려면 모터축 속도 되먹임(동위치)이나 관절 토크 센서 되먹임(실제 Gen3에는 관절마다 토크 센서가 있다)이 필요하다. 이것은 향후 과제로 둔다(`docs/06`).
+
+## 관절 6 액추에이터와 디지털 제어기 (2026-12-16, Python 예상 + MATLAB)
+
+**MATLAB (혁 PC, 2026-12-16):** `act246_jr` +0.60 mm, `dig_ctc` +3.72 mm, `dig_all` +3.65 mm. Python 예상(+0.48 / +3.57 / +3.53 mm)과 같다. 관절 6 전류 0.36 A / 1.15 A, 전압 6.1 V / 12.47 V (`docs/07` 6절).
+
+자세한 근거와 표는 `docs/07_관절6_액추에이터와_디지털_제어.md`.
+
+| 사례 | 모델 | 내용 | 착지 차이 (Python) |
+| --- | --- | --- | --- |
+| `act246_jr` | `Gen3_J246_act` (`build_stage3_j6`) | 관절 2·4 + **관절 6 소형 액추에이터** (maxon EC 32 flat 15 W + HD CSF-11-100, `j6_params.m`), CTC가 세 회전자를 앎 | +0.48 mm |
+| `act246_nojr` | 같음, ctc_Jr = 0 | CTC가 회전자 관성을 모름 | (MATLAB만) |
+| `dig_ctc` | `Gen3_J246_dctc` (`build_stage4_digital(false)`) | **CTC 1 kHz**, 18비트 관절 엔코더, 후진 차분 속도, 1샘플 계산 지연. FOC는 연속 | +3.57 mm |
+| `dig_all` | `Gen3_J246_dig` (`build_stage4_digital(true)`) | `dig_ctc` + **FOC 25 kHz**, PWM 평균 전압(1주기 지연) | +3.53 mm |
+| `dig_ctc_noq`, `_vel`, `_16b`, `_20b` | `Gen3_J246_dctc` | 양자화 없음 / 정확한 속도 샘플 / 16·20비트 엔코더 | +3.54 / +4.13 / +5.42 / +3.50 mm |
+
+```
+python stage4_throw/predict_digital.py           # 약 2분, results/predict_digital.csv, .png
+python stage4_throw/predict_digital.py --extra   # 민감도, results/predict_digital_extra.csv
+python stage4_throw/gain_stability.py            # 연속·디지털 안정 한계
+```
+
+MATLAB (모델은 처음 실행 때 자동으로 만든다):
+
+```matlab
+cd stage4_throw
+run_stage4_throw(struct('cases',{{'ideal','act24_jr','act246_jr','dig_ctc','dig_all'}}, ...
+                        'outName','stage4_digital','convergence',false))
+run_stage4_throw(struct('cases',{{'ideal','dig_ctc_noq','dig_ctc_vel','dig_ctc_16b','dig_ctc_20b'}}, ...
+                        'outName','stage4_digital_extra','convergence',false))   % 선택
+```
+
+- 관절 6 확인 항목: 전류 명령 < 1.15 A, 감속기 토크 < 11 N·m(CSF-11-100 반복 피크), 전압 < 12.47 V, 시작 정렬 < 0.5 N·m.
+- 결과 표에 관절 6 열(`J6_*`)과 던지기 중 토크 명령 잡음(`J2/J4/J6_cmd_noise_Nm`, 11 ms 이동평균과의 차이 RMS)이 추가됐다.
+- `dig_all`은 솔버가 40 µs마다 멈춰야 해서 오래 걸린다.

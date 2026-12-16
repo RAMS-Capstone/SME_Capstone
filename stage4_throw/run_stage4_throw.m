@@ -16,6 +16,19 @@ function R = run_stage4_throw(opts)
 %     cd stage2_actuator, build_stage2_actuator, cd ../stage3_robot, build_stage3_actuator, build_stage3_j4
 %   Run them into their own files:  run_stage4_throw(struct('cases',{{'ideal','act24_jr','act24_fric',
 %     'act24_fric_ff','act24_fric_ff_err'}},'outName','stage4_friction','convergence',false))
+%   Joint-6 actuator and digital control (2026-12-16, docs/07, Python: predict_digital.py):
+%     act246_jr     Gen3_J246_act, joints 2, 4, 6 actuators (joint 6: EC 32 flat + CSF-11-100), ctc_Jr all three
+%     act246_nojr   same, ctc_Jr = 0
+%     dig_ctc       Gen3_J246_dctc: act246_jr + digital CTC (1 kHz, 18-bit joint encoders, speed by backward
+%                   difference, 1-sample delay), FOC continuous
+%     dig_all       Gen3_J246_dig: dig_ctc + digital FOC (25 kHz, PWM average voltage, 1-period delay). Slow:
+%                   the solver stops every 40 us
+%     dig_ctc_noq / dig_ctc_16b / dig_ctc_20b   dig_ctc without quantization / with 16- or 20-bit encoders
+%     dig_ctc_vel   dig_ctc, the CTC gets the true joint speed sampled every 1 ms instead of the backward
+%                   difference (dig.speed_from_encoder = 0): separates the speed-estimate lag from the delay
+%   Models are built on first use (ensure_stage3_model, build_stage4_digital). Run them into their own files:
+%     run_stage4_throw(struct('cases',{{'ideal','act24_jr','act246_jr','dig_ctc','dig_all'}}, ...
+%                             'outName','stage4_digital','convergence',false))
 %   Every actuator starts aligned (stage3_robot/joint_actuator_init).
 %
 %   Release state, two ways (they must agree):
@@ -30,10 +43,13 @@ function R = run_stage4_throw(opts)
 %   Checks (the run stops with an error after writing the results):
 %     every case : ball and fk release speed agree within 5 mm/s (0.1 %); the logged ball near the plane lands
 %                  within 1 mm of the ballistic landing (free flight, nothing else acts on the ball)
-%     actuators  : start |tau_J - tau_cmd| < 0.5 N m in the first 50 ms, iq_cmd < Imax, gear < 70 N m,
+%     actuators  : start |tau_J - tau_cmd| < 0.5 N m in the first 50 ms, iq_cmd < Imax, gear < act.tau_lim
+%                  (70 N m joints 2, 4; 11 N m joint 6),
 %                  (friction cases: at the first sample only - an uncompensated friction torque is a real
 %                  tau_J - tau_cmd difference from the first motion on, not a start misalignment;
-%                  the 50 ms value is still reported as J4_start_Nm)
+%                  the 50 ms value is still reported as J4_start_Nm; digital cases too: the 1 ms torque
+%                  steps and the encoder noise of the command are not followed instantly by the elastic gear,
+%                  so tau_J - tau_cmd is up to ~0.85 N m from the first steps on, MATLAB 2026-12-16)
 %                  |v| < Vmax for the 24 V cases (the 18 V case is expected to saturate: time reported)
 %
 %   opts fields (all optional)
@@ -58,7 +74,8 @@ d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTim
            'solver', struct(), 'convergence', true, 'outName', 'stage4_throw');
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
-known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err'};
+known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err', ...
+         'act246_jr','act246_nojr','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
 bad = setdiff(opts.cases, known);
 assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
 S = load(fullfile(s3,'baseline_input_decel.mat'));
@@ -109,10 +126,17 @@ for ic = 1:numel(C)
     okAll = okAll && c1;
     [k2, ok2, m2] = actuator_checks(r, r.act_t, r.act_log, 2);
     [k4, ok4, m4] = actuator_checks(r, r.act4_t, r.act4_log, 4);
-    okAll = okAll && ok2 && ok4; msgs = [msgs, m2, m4]; %#ok<AGROW>
+    [k6, ok6, m6] = actuator_checks(r, r.act6_t, r.act6_log, 6);
+    okAll = okAll && ok2 && ok4 && ok6; msgs = [msgs, m2, m4, m6]; %#ok<AGROW>
     row.J2_iq_peak_A = k2.iq; row.J2_v_peak_V = k2.v; row.J2_tauJ_peak_Nm = k2.tau;
     row.J4_iq_peak_A = k4.iq; row.J4_v_peak_V = k4.v; row.J4_tauJ_peak_Nm = k4.tau;
     row.J4_vsat_ms = k4.vsat_ms; row.J4_start_Nm = k4.start; row.J4_rpm_peak = k4.rpm;
+    row.J6_iq_peak_A = k6.iq; row.J6_v_peak_V = k6.v; row.J6_tauJ_peak_Nm = k6.tau;
+    row.J6_start_Nm = k6.start; row.J6_rpm_peak = k6.rpm;
+    % torque-command noise during the throw: RMS of tau_cmd minus its 11 ms moving average (1 ms grid)
+    tg = (1.5:1e-3:tr)'; tcg = rs(r.t, r.tcm(:,[2 4 6]), tg);
+    nz = sqrt(mean((tcg - movmean(tcg, 11)).^2, 1));
+    row.J2_cmd_noise_Nm = nz(1); row.J4_cmd_noise_Nm = nz(2); row.J6_cmd_noise_Nm = nz(3);
     row.runtime_s = r.runtime;
     T = [T; row]; %#ok<AGROW>
 end
@@ -131,7 +155,7 @@ for jj = [2 4 6]
     xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel(sprintf('e_%d (mrad)', jj));
     if jj == 2
         legend(strrep({C.tag},'_','\_'), 'Location','best');
-        title('Throw: ideal torque vs joint-2/4 actuators (release at the dotted line)');
+        title(sprintf('Throw: %s (release at the dotted line)', strjoin(strrep({C.tag},'_','\_'), ', ')));
     end
 end
 nexttile; hold on;
@@ -176,10 +200,21 @@ end
 % =====================================================================================
 function r = run_case(tag, S, opts, actP, s3)
 switch tag
-    case 'ideal', m = 'Gen3_J2_ctc';
-    otherwise,    m = 'Gen3_J24_act';
+    case 'ideal',                      m = 'Gen3_J2_ctc';
+    case {'act246_jr','act246_nojr'},  m = 'Gen3_J246_act';
+    case 'dig_all',                    m = 'Gen3_J246_dig';
+    otherwise
+        if startsWith(tag,'dig_ctc'),  m = 'Gen3_J246_dctc';
+        else,                          m = 'Gen3_J24_act'; end
 end
-ensure_stage3_model(m);
+dig = startsWith(m, 'Gen3_J246_d');
+if dig
+    ensure_stage3_model('Gen3_J246_act');
+    if ~isfile(fullfile(s3,[m '.slx'])), build_stage4_digital(strcmp(m,'Gen3_J246_dig')); end
+else
+    ensure_stage3_model(m);
+end
+j6 = startsWith(m, 'Gen3_J246');
 if ~bdIsLoaded(m), load_system(fullfile(s3,[m '.slx'])); end
 in = Simulink.SimulationInput(m);
 for v = {'q_cmd','qd_cmd','qdd_cmd','t_release_plan'}, in = in.setVariable(v{1}, S.(v{1})); end
@@ -190,13 +225,33 @@ if strcmp(tag,'ideal')
     in = in.setModelParameter('OutputOption','RefineOutputTimes', 'Refine','10');
 else
     mw = get_param(m,'ModelWorkspace');
-    jr = mw.getVariable('ctc_Jr'); jr = jr(:);           % [0 Jr 0 Jr 0 0 0]
-    if strcmp(tag,'act24_nojr'), jr = zeros(7,1); end
+    jr = mw.getVariable('ctc_Jr'); jr = jr(:);           % [0 Jr 0 Jr 0 0 0] or [0 Jr2 0 Jr4 0 Jr6 0]
+    if endsWith(tag,'_nojr'), jr = zeros(7,1); end
     [act,  tau0] = joint_actuator_init(m, S, jr, 2, 'act');
     [act4, ~   ] = joint_actuator_init(m, S, jr, 4, 'act4');
+    if j6, [act6, ~] = joint_actuator_init(m, S, jr, 6, 'act6'); end
     if endsWith(tag,'_18V')
         act.Vdc = 18;  act.Vmax  = 0.9*act.Vdc/sqrt(3);
         act4.Vdc = 18; act4.Vmax = 0.9*act4.Vdc/sqrt(3);
+    end
+    if dig
+        D = mw.getVariable('dig');
+        bits = 18;
+        if endsWith(tag,'_noq'), bits = Inf; elseif endsWith(tag,'_16b'), bits = 16; elseif endsWith(tag,'_20b'), bits = 20; end
+        q0 = mw.getVariable('q0'); q0 = q0(:);
+        D.enc_bits = bits;
+        D.q_res = max(2*pi/2^bits, 1e-12);                 % "no quantization": 1e-12 rad steps
+        D.q0q = round(q0/D.q_res)*D.q_res;
+        D.tau0 = tau0;                                     % the delay line starts with the CTC output at t = 0
+        D.speed_from_encoder = double(~endsWith(tag,'_vel'));
+        if endsWith(tag,'_vel')
+            assert(getSimulinkBlockHandle([m '/Speed_select']) > 0, ['%s has no Speed_select switch ' ...
+                '(built before 2026-12-16). Delete stage3_robot/%s.slx to rebuild it.'], m, m);
+        end
+        in = in.setVariable('dig', D, 'Workspace', m);
+        if ~isfield(act,'Ts_i'),  act.Ts_i  = 40e-6; end     % models built before j2_params had Ts_i
+        if ~isfield(act4,'Ts_i'), act4.Ts_i = 40e-6; end
+        if ~isfield(act6,'Ts_i'), act6.Ts_i = 40e-6; end
     end
     [fr, ff] = friction_case(tag);
     if any([fr ff])
@@ -211,10 +266,11 @@ else
     end
     in = in.setVariable('act', act, 'Workspace', m);
     in = in.setVariable('act4', act4, 'Workspace', m);
+    if j6, in = in.setVariable('act6', act6, 'Workspace', m); end
     in = in.setVariable('ctc_Jr', jr, 'Workspace', m);
     f = fieldnames(actP); for k = 1:numel(f), in = in.setModelParameter(f{k}, actP.(f{k})); end
-    fprintf('%s: ctc_Jr(2) %.3f, ctc_Jr(4) %.3f, Vmax %.2f V, tau0(2) %.3f, tau0(4) %.3f N m ... ', ...
-        tag, jr(2), jr(4), act4.Vmax, tau0(2), tau0(4));
+    fprintf('%s: ctc_Jr(2) %.3f, ctc_Jr(4) %.3f, ctc_Jr(6) %.4f, Vmax %.2f V, tau0(2) %.3f, tau0(4) %.3f N m ... ', ...
+        tag, jr(2), jr(4), jr(6), act4.Vmax, tau0(2), tau0(4));
 end
 try   % do not open Mechanics Explorer (much faster, results unchanged); skip if the release lacks it
     get_param(m,'SimMechanicsOpenEditorOnUpdate');
@@ -224,7 +280,15 @@ end
 tk = tic; out = sim(in); rt = toc(tk);
 
 r = struct('tag', tag, 'model', m, 'jr', jr, 'runtime', rt, 'Vmax', NaN, 'Imax', NaN);
-if ~strcmp(tag,'ideal'), r.Vmax = act4.Vmax; r.Imax = act4.Imax; end   % same hardware on joints 2 and 4
+r.lim = nan(7,3);                                     % per joint: Vmax, Imax, gear torque limit
+if ~strcmp(tag,'ideal')
+    r.Vmax = act4.Vmax; r.Imax = act4.Imax;           % joint 4 (figure lines)
+    L = {2, act; 4, act4}; if j6, L(end+1,:) = {6, act6}; end
+    for i = 1:size(L,1)
+        a = L{i,2}; tl = 70; if isfield(a,'tau_lim'), tl = a.tau_lim; end
+        r.lim(L{i,1},:) = [a.Vmax a.Imax tl];
+    end
+end
 r.t   = out.q_actual.Time;
 r.q   = rows7(out.q_actual.Data);
 r.qd  = rows7(out.qd_actual.Data);
@@ -234,6 +298,7 @@ r.ball_t = out.ball_pos.Time; r.ball_p = rowsN(out.ball_pos.Data, 3);
 r.ball_vt = out.ball_vel.Time; r.ball_v = rowsN(out.ball_vel.Data, 3);
 [r.act_t, r.act_log]   = act_log(out, 'j2_act_log');
 [r.act4_t, r.act4_log] = act_log(out, 'j4_act_log');
+[r.act6_t, r.act6_log] = act_log(out, 'j6_act_log');
 % kinematics for the fk release check
 mw = get_param(m,'ModelWorkspace');
 rb = copy(mw.getVariable('robotToTest')); rb.DataFormat = 'column';
@@ -298,18 +363,21 @@ ok = true; msgs = {};
 if isempty(L), return; end
 tcm = rs(r.t, r.tcm(:,J), ta);
 st = ta <= 0.05;
-sat = L(:,6) >= r.Vmax - 1e-3;
+Vmax = r.lim(J,1); Imax = r.lim(J,2); tlim = r.lim(J,3);
+sat = L(:,6) >= Vmax - 1e-3;
 dt = diff(ta);
 k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', max(L(:,6)), ...
            'tau', max(abs(L(:,9))), 'vsat_ms', 1e3*sum(dt(sat(1:end-1))), ...
            'rpm', max(abs(L(:,7)))*60/(2*pi));
-vOK = k.v < r.Vmax - 1e-3 || endsWith(r.tag, '_18V');
+vOK = k.v < Vmax - 1e-3 || endsWith(r.tag, '_18V');
 kst = k.start;
-if startsWith(r.tag, 'act24_fric'), kst = abs(L(1,9) - tcm(1)); end   % alignment at t = 0 only
+if startsWith(r.tag, 'act24_fric') || startsWith(r.tag, 'dig_')        % alignment at t = 0 only
+    kst = abs(L(1,9) - tcm(1));
+end
 c = { kst < 0.5,      sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, kst);
-      k.iq < r.Imax,  sprintf('%s joint %d: iq_cmd reaches the %.1f A limit', r.tag, J, r.Imax);
-      vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, r.Vmax, k.vsat_ms);
-      k.tau < 70,     sprintf('%s joint %d: gear torque %.1f N m above 70 N m', r.tag, J, k.tau) };
+      k.iq < Imax,    sprintf('%s joint %d: iq_cmd reaches the %.2f A limit', r.tag, J, Imax);
+      vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, Vmax, k.vsat_ms);
+      k.tau < tlim,   sprintf('%s joint %d: gear torque %.1f N m above %.0f N m', r.tag, J, k.tau, tlim) };
 ok = all([c{:,1}]); msgs = c(~[c{:,1}], 2)';
 end
 

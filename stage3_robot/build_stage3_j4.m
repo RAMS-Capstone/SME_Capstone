@@ -83,29 +83,3 @@ save_system(m); close_system(m,0);
 fprintf('Saved %s.slx (ctc_Jr(2) = %.3f, ctc_Jr(4) = %.3f kg m^2)\n', fullfile(here,m), ctcJr(2), ctcJr(4));
 end
 
-function n = rename_struct(sys, from, to)
-% Every block parameter under sys that references from.xxx (whole word) -> to.xxx. Returns the count.
-blks = find_system(sys, 'LookUnderMasks','all', 'FollowLinks','on', 'Type','Block');
-pat = ['(?<![\w.])' from '\.'];
-n = 0;
-for k = 1:numel(blks)
-    dp = get_param(blks{k}, 'DialogParameters');
-    if ~isstruct(dp), continue; end
-    f = fieldnames(dp);
-    for i = 1:numel(f)
-        try
-            v = get_param(blks{k}, f{i});
-        catch
-            continue
-        end
-        if ~ischar(v), continue; end
-        w = regexprep(v, pat, [to '.']);
-        if strcmp(v, w), continue; end
-        try
-            set_param(blks{k}, f{i}, w); n = n + 1;
-        catch err
-            warning('Could not rename %s in %s: %s', f{i}, blks{k}, err.message);
-        end
-    end
-end
-end

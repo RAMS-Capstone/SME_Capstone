@@ -155,7 +155,7 @@ for jj = [2 4 6]
     xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel(sprintf('e_%d (mrad)', jj));
     if jj == 2
         legend(strrep({C.tag},'_','\_'), 'Location','best');
-        title('Throw: ideal torque vs joint-2/4 actuators (release at the dotted line)');
+        title(sprintf('Throw: %s (release at the dotted line)', strjoin(strrep({C.tag},'_','\_'), ', ')));
     end
 end
 nexttile; hold on;

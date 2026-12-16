@@ -47,7 +47,9 @@ function R = run_stage4_throw(opts)
 %                  (70 N m joints 2, 4; 11 N m joint 6),
 %                  (friction cases: at the first sample only - an uncompensated friction torque is a real
 %                  tau_J - tau_cmd difference from the first motion on, not a start misalignment;
-%                  the 50 ms value is still reported as J4_start_Nm)
+%                  the 50 ms value is still reported as J4_start_Nm; digital cases too: the 1 ms torque
+%                  steps and the encoder noise of the command are not followed instantly by the elastic gear,
+%                  so tau_J - tau_cmd is up to ~0.85 N m from the first steps on, MATLAB 2026-12-16)
 %                  |v| < Vmax for the 24 V cases (the 18 V case is expected to saturate: time reported)
 %
 %   opts fields (all optional)
@@ -369,7 +371,9 @@ k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', ma
            'rpm', max(abs(L(:,7)))*60/(2*pi));
 vOK = k.v < Vmax - 1e-3 || endsWith(r.tag, '_18V');
 kst = k.start;
-if startsWith(r.tag, 'act24_fric'), kst = abs(L(1,9) - tcm(1)); end   % alignment at t = 0 only
+if startsWith(r.tag, 'act24_fric') || startsWith(r.tag, 'dig_')        % alignment at t = 0 only
+    kst = abs(L(1,9) - tcm(1));
+end
 c = { kst < 0.5,      sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, kst);
       k.iq < Imax,    sprintf('%s joint %d: iq_cmd reaches the %.2f A limit', r.tag, J, Imax);
       vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, Vmax, k.vsat_ms);

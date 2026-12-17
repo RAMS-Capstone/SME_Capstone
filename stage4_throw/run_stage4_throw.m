@@ -30,6 +30,17 @@ function R = run_stage4_throw(opts)
 %     run_stage4_throw(struct('cases',{{'ideal','act24_jr','act246_jr','dig_ctc','dig_all'}}, ...
 %                             'outName','stage4_digital','convergence',false))
 %   Every actuator starts aligned (stage3_robot/joint_actuator_init).
+%   Ball mass study (2026-12-18, 희수, run_stage4_payload.m):
+%     act246_fric     act246_jr + gear friction on joints 2, 4 (T0 2.9 Ncm) and 6 (T0 1.1 Ncm, CSF-11
+%                     no-load starting torque as noted in j6_params), eta 0.7 (mu = 1/0.7 - 1), no compensation
+%     act246_fric_ff  same friction, the drive feeds the same friction model forward
+%     opts.ballMass / ballInertia            real ball (Subsystem/Inertia), default: as built (0.1 kg, 1.6e-5)
+%     opts.ctcPayloadMass / ctcPayloadInertia ball the CTC knows (robotPayload), default: = real ball
+%       (inertia default 1.6e-4*mass, the 2 cm sphere rule of make_payload_robot). Set per run with
+%       SimulationInput; the .slx files are not changed.
+%     opts.limitsAsRecord  true: current / voltage / gear limit crossings are recorded, not errors, and a
+%       start misalignment above 0.5 N m in the first 50 ms falls back to the t = 0 sample (the 50 ms
+%       value stays in J*_start_Nm). The ball-log checks stay errors. Default false (unchanged).
 %
 %   Release state, two ways (they must agree):
 %     ball  - the plant's Ball Sensor logs (ball_pos, ball_vel, world frame). After release the ball
@@ -71,11 +82,13 @@ s3 = fullfile(here,'..','stage3_robot');
 addpath(s3); addpath(fullfile(here,'..','stage1_motor'));
 if nargin < 1, opts = struct(); end
 d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTime', 4, 'zFloor', 0, ...
-           'solver', struct(), 'convergence', true, 'outName', 'stage4_throw');
+           'solver', struct(), 'convergence', true, 'outName', 'stage4_throw', ...
+           'ballMass', [], 'ballInertia', [], 'ctcPayloadMass', [], 'ctcPayloadInertia', [], ...
+           'limitsAsRecord', false);
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
 known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err', ...
-         'act246_jr','act246_nojr','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
+         'act246_jr','act246_nojr','act246_fric','act246_fric_ff','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
 bad = setdiff(opts.cases, known);
 assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
 S = load(fullfile(s3,'baseline_input_decel.mat'));
@@ -201,7 +214,7 @@ end
 function r = run_case(tag, S, opts, actP, s3)
 switch tag
     case 'ideal',                      m = 'Gen3_J2_ctc';
-    case {'act246_jr','act246_nojr'},  m = 'Gen3_J246_act';
+    case {'act246_jr','act246_nojr','act246_fric','act246_fric_ff'},  m = 'Gen3_J246_act';
     case 'dig_all',                    m = 'Gen3_J246_dig';
     otherwise
         if startsWith(tag,'dig_ctc'),  m = 'Gen3_J246_dctc';
@@ -219,6 +232,10 @@ if ~bdIsLoaded(m), load_system(fullfile(s3,[m '.slx'])); end
 in = Simulink.SimulationInput(m);
 for v = {'q_cmd','qd_cmd','qdd_cmd','t_release_plan'}, in = in.setVariable(v{1}, S.(v{1})); end
 in = in.setModelParameter('StopTime', num2str(opts.stopTime));
+ball = [];
+if ~isempty(opts.ballMass) || ~isempty(opts.ctcPayloadMass)
+    [in, ball, restorePayload] = set_ball(in, m, opts); %#ok<ASGLU>  restores robotPayload when run_case ends
+end
 if strcmp(tag,'ideal')
     jr = zeros(7,1);
     in = in.setVariable('ctc_Jr', jr, 'Workspace', m);
@@ -264,6 +281,11 @@ else
         act4.fric_T0 = fr(1); act4.fric_mu = fr(2); act4.ff_T0 = ff(1); act4.ff_mu = ff(2);
         if ~isfield(act, 'fric_weps'), act.fric_weps = 1; act4.fric_weps = 1; end
     end
+    if j6 && startsWith(tag, 'act246_fric')                  % joint 6: its own T0, same mu rule
+        [fr6, ff6] = friction_case_j6(tag);
+        act6.fric_T0 = fr6(1); act6.fric_mu = fr6(2); act6.ff_T0 = ff6(1); act6.ff_mu = ff6(2);
+        if ~isfield(act6, 'fric_weps'), act6.fric_weps = 1; end
+    end
     in = in.setVariable('act', act, 'Workspace', m);
     in = in.setVariable('act4', act4, 'Workspace', m);
     if j6, in = in.setVariable('act6', act6, 'Workspace', m); end
@@ -280,6 +302,7 @@ end
 tk = tic; out = sim(in); rt = toc(tk);
 
 r = struct('tag', tag, 'model', m, 'jr', jr, 'runtime', rt, 'Vmax', NaN, 'Imax', NaN);
+r.ball = ball; r.limitsAsRecord = opts.limitsAsRecord;
 r.lim = nan(7,3);                                     % per joint: Vmax, Imax, gear torque limit
 if ~strcmp(tag,'ideal')
     r.Vmax = act4.Vmax; r.Imax = act4.Imax;           % joint 4 (figure lines)
@@ -349,11 +372,43 @@ function [fr, ff] = friction_case(tag)
 T0 = 0.029;                  % HD CSG-2A catalogue Table 32.2: no-load starting torque, size 17, i = 100
 mu = @(eta) 1/eta - 1;       % driving efficiency 1/(1 + mu), back-driving 1 - mu
 switch tag
-    case 'act24_fric',        fr = [T0 mu(0.7)];     ff = [0 0];
-    case 'act24_fric_ff',     fr = [T0 mu(0.7)];     ff = [T0 mu(0.7)];
+    case {'act24_fric','act246_fric'},       fr = [T0 mu(0.7)];     ff = [0 0];
+    case {'act24_fric_ff','act246_fric_ff'}, fr = [T0 mu(0.7)];     ff = [T0 mu(0.7)];
     case 'act24_fric_ff_err', fr = [1.3*T0 mu(0.6)]; ff = [T0 mu(0.7)];
     otherwise,                fr = [0 0];            ff = [0 0];
 end
+end
+
+function [fr, ff] = friction_case_j6(tag)
+% joint 6 (CSF-11-100): T0 = 1.1 Ncm, the no-load starting torque noted in j6_params (CSF catalogue
+% Table 36, [M] there); mu as joints 2 and 4 (eta 0.7 assumed)
+T0 = 0.011; mu = 1/0.7 - 1;
+switch tag
+    case 'act246_fric',    fr = [T0 mu]; ff = [0 0];
+    case 'act246_fric_ff', fr = [T0 mu]; ff = [T0 mu];
+    otherwise,             fr = [0 0];   ff = [0 0];
+end
+end
+
+function [in, ball, restore] = set_ball(in, m, opts)
+% Real ball (Subsystem/Inertia block) and the ball the CTC knows (robotPayload), for this run only.
+% robotPayload is also put in the loaded model's workspace while the case runs, because
+% joint_actuator_init computes the start torque tau0 from it; restore() puts the original back.
+mw = get_param(m,'ModelWorkspace');
+rp0 = mw.getVariable('robotPayload');
+blk = [m '/Subsystem/Inertia'];
+mb = opts.ballMass;    if isempty(mb), mb = str2double(get_param(blk,'Mass')); end
+Ib = opts.ballInertia; if isempty(Ib), Ib = 1.6e-4*mb; end
+mc = opts.ctcPayloadMass; if isempty(mc), mc = mb; end
+Ic = opts.ctcPayloadInertia;
+if isempty(Ic), if isempty(opts.ctcPayloadMass), Ic = Ib; else, Ic = 1.6e-4*mc; end, end
+in = in.setBlockParameter(blk, 'Mass', num2str(mb, 17));
+in = in.setBlockParameter(blk, 'MomentsOfInertia', mat2str([Ib Ib Ib], 17));
+rp = make_payload_robot(mw.getVariable('robotToTest'), mc, Ic);
+in = in.setVariable('robotPayload', rp, 'Workspace', m);
+mw.assignin('robotPayload', rp);
+restore = onCleanup(@() mw.assignin('robotPayload', rp0));
+ball = struct('mass', mb, 'inertia', Ib, 'ctc_mass', mc, 'ctc_inertia', Ic);
 end
 
 function [k, ok, msgs] = actuator_checks(r, ta, L, J)
@@ -371,13 +426,16 @@ k = struct('start', max(abs(L(st,9) - tcm(st))), 'iq', max(abs(L(:,1))), 'v', ma
            'rpm', max(abs(L(:,7)))*60/(2*pi));
 vOK = k.v < Vmax - 1e-3 || endsWith(r.tag, '_18V');
 kst = k.start;
-if startsWith(r.tag, 'act24_fric') || startsWith(r.tag, 'dig_')        % alignment at t = 0 only
-    kst = abs(L(1,9) - tcm(1));
+if startsWith(r.tag, 'act24_fric') || startsWith(r.tag, 'act246_fric') || startsWith(r.tag, 'dig_')
+    kst = abs(L(1,9) - tcm(1));                                          % alignment at t = 0 only
 end
+rec = isfield(r,'limitsAsRecord') && r.limitsAsRecord;
+if rec && kst >= 0.5, kst = abs(L(1,9) - tcm(1)); end   % payload study: 50 ms value kept in k.start
 c = { kst < 0.5,      sprintf('%s joint %d: start |tau_J - tau_cmd| = %.3g N m (>= 0.5)', r.tag, J, kst);
       k.iq < Imax,    sprintf('%s joint %d: iq_cmd reaches the %.2f A limit', r.tag, J, Imax);
       vOK,            sprintf('%s joint %d: |v| reaches the %.2f V limit (%.1f ms)', r.tag, J, Vmax, k.vsat_ms);
       k.tau < tlim,   sprintf('%s joint %d: gear torque %.1f N m above %.0f N m', r.tag, J, k.tau, tlim) };
+if rec, c(2:4,1) = {true}; end                          % limits recorded by the caller, not errors
 ok = all([c{:,1}]); msgs = c(~[c{:,1}], 2)';
 end
 

@@ -41,6 +41,12 @@ function R = run_stage4_throw(opts)
 %     opts.limitsAsRecord  true: current / voltage / gear limit crossings are recorded, not errors, and a
 %       start misalignment above 0.5 N m in the first 50 ms falls back to the t = 0 sample (the 50 ms
 %       value stays in J*_start_Nm). The ball-log checks stay errors. Default false (unchanged).
+%   Gen3-limit throw (2026-12-18, 희수, run_stage4_gen3limit.m):
+%     opts.inputMat  input file (name in stage4_throw/ or stage3_robot/, or a full path); default
+%       stage3_robot/baseline_input_decel.mat (unchanged). make_time_scaled_input.m writes input_gen3limit.mat:
+%       the same hand path played k times slower. If the file has t_throw_start_plan, the throw window
+%       (error maximum, command noise, figure) starts there instead of 1.5 s.
+%     act246_jr_18V  act246_jr with Vdc = 18 V on joints 2, 4 and 6 (one DC bus)
 %
 %   Release state, two ways (they must agree):
 %     ball  - the plant's Ball Sensor logs (ball_pos, ball_vel, world frame). After release the ball
@@ -84,15 +90,16 @@ if nargin < 1, opts = struct(); end
 d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTime', 4, 'zFloor', 0, ...
            'solver', struct(), 'convergence', true, 'outName', 'stage4_throw', ...
            'ballMass', [], 'ballInertia', [], 'ctcPayloadMass', [], 'ctcPayloadInertia', [], ...
-           'limitsAsRecord', false);
+           'limitsAsRecord', false, 'inputMat', '');
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
 known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err', ...
-         'act246_jr','act246_nojr','act246_fric','act246_fric_ff','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
+         'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
 bad = setdiff(opts.cases, known);
 assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
-S = load(fullfile(s3,'baseline_input_decel.mat'));
+S = load(input_file(opts.inputMat, here, s3));
 tr = S.t_release_plan;
+ts = 1.5; if isfield(S,'t_throw_start_plan'), ts = S.t_throw_start_plan; end   % throw window start
 rd = fullfile(here,'results'); if ~exist(rd,'dir'), mkdir(rd); end
 
 actP = struct('SolverName','ode23t', 'MaxStep','1e-3', 'RelTol','1e-4', 'Refine','1');
@@ -117,7 +124,7 @@ T = table();
 for ic = 1:numel(C)
     r = C(ic);
     er = qref(tr).' - r.q_rel;
-    th = r.t >= 1.5 & r.t <= tr;
+    th = r.t >= ts & r.t <= tr;
     e = qref(r.t) - r.q;
     row = table(string(r.tag), r.rel.p(1), r.rel.p(2), r.rel.p(3), r.rel.v(1), r.rel.v(2), r.rel.v(3), ...
         r.rel.speed, r.rel.angle, r.flight, r.land(1), r.land(2), ...
@@ -147,7 +154,7 @@ for ic = 1:numel(C)
     row.J6_iq_peak_A = k6.iq; row.J6_v_peak_V = k6.v; row.J6_tauJ_peak_Nm = k6.tau;
     row.J6_start_Nm = k6.start; row.J6_rpm_peak = k6.rpm;
     % torque-command noise during the throw: RMS of tau_cmd minus its 11 ms moving average (1 ms grid)
-    tg = (1.5:1e-3:tr)'; tcg = rs(r.t, r.tcm(:,[2 4 6]), tg);
+    tg = (ts:1e-3:tr)'; tcg = rs(r.t, r.tcm(:,[2 4 6]), tg);
     nz = sqrt(mean((tcg - movmean(tcg, 11)).^2, 1));
     row.J2_cmd_noise_Nm = nz(1); row.J4_cmd_noise_Nm = nz(2); row.J6_cmd_noise_Nm = nz(3);
     row.runtime_s = r.runtime;
@@ -165,7 +172,7 @@ for jj = [2 4 6]
         e = qref(C(ic).t) - C(ic).q;
         plot(C(ic).t, 1e3*e(:,jj), 'Color', col(ic,:));
     end
-    xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel(sprintf('e_%d (mrad)', jj));
+    xline(tr,'k:'); xlim([ts-0.1 tr+0.5]); grid on; ylabel(sprintf('e_%d (mrad)', jj));
     if jj == 2
         legend(strrep({C.tag},'_','\_'), 'Location','best');
         title(sprintf('Throw: %s (release at the dotted line)', strjoin(strrep({C.tag},'_','\_'), ', ')));
@@ -173,11 +180,11 @@ for jj = [2 4 6]
 end
 nexttile; hold on;
 for ic = 1:numel(C), if ~isempty(C(ic).act4_log), plot(C(ic).act4_t, C(ic).act4_log(:,6), 'Color', col(ic,:)); end, end
-yline(0.9*24/sqrt(3), '--'); yline(0.9*18/sqrt(3), ':'); xline(tr,'k:'); xlim([1.4 2.6]); grid on;
+yline(0.9*24/sqrt(3), '--'); yline(0.9*18/sqrt(3), ':'); xline(tr,'k:'); xlim([ts-0.1 tr+0.5]); grid on;
 ylabel('joint-4 |v| (V)');
 nexttile; hold on;
 for ic = 1:numel(C), if ~isempty(C(ic).act4_log), plot(C(ic).act4_t, C(ic).act4_log(:,2), 'Color', col(ic,:)); end, end
-xline(tr,'k:'); xlim([1.4 2.6]); grid on; ylabel('joint-4 i_q (A)'); xlabel('time (s)');
+xline(tr,'k:'); xlim([ts-0.1 tr+0.5]); grid on; ylabel('joint-4 i_q (A)'); xlabel('time (s)');
 nexttile; hold on;
 for ic = 1:numel(C)
     r = C(ic); s = linspace(0, r.flight, 100)';
@@ -193,7 +200,7 @@ Cv = [];
 ia = find(strcmp({C.tag}, 'act24_jr_18V'), 1);
 if opts.convergence && ~isempty(ia)
     fine = actP; fine.MaxStep = '2e-4'; fine.RelTol = '1e-5';
-    o2 = opts; o2.stopTime = 2.6;
+    o2 = opts; o2.stopTime = tr + 0.5;                 % 2.6 s for the baseline input
     F = run_case('act24_jr_18V', S, o2, fine, s3);
     F = release_and_landing(F, tr, opts.zFloor);
     a = C(ia);
@@ -214,7 +221,7 @@ end
 function r = run_case(tag, S, opts, actP, s3)
 switch tag
     case 'ideal',                      m = 'Gen3_J2_ctc';
-    case {'act246_jr','act246_nojr','act246_fric','act246_fric_ff'},  m = 'Gen3_J246_act';
+    case {'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff'},  m = 'Gen3_J246_act';
     case 'dig_all',                    m = 'Gen3_J246_dig';
     otherwise
         if startsWith(tag,'dig_ctc'),  m = 'Gen3_J246_dctc';
@@ -250,6 +257,7 @@ else
     if endsWith(tag,'_18V')
         act.Vdc = 18;  act.Vmax  = 0.9*act.Vdc/sqrt(3);
         act4.Vdc = 18; act4.Vmax = 0.9*act4.Vdc/sqrt(3);
+        if j6, act6.Vdc = 18; act6.Vmax = 0.9*act6.Vdc/sqrt(3); end
     end
     if dig
         D = mw.getVariable('dig');
@@ -326,6 +334,14 @@ r.ball_vt = out.ball_vel.Time; r.ball_v = rowsN(out.ball_vel.Data, 3);
 mw = get_param(m,'ModelWorkspace');
 rb = copy(mw.getVariable('robotToTest')); rb.DataFormat = 'column';
 r.robot = rb;
+end
+
+function f = input_file(name, here, s3)
+if isempty(name), f = fullfile(s3,'baseline_input_decel.mat'); return, end
+c = {name, fullfile(here,name), fullfile(s3,name)};
+k = find(cellfun(@isfile, c), 1);
+assert(~isempty(k), 'Input file not found: %s', name);
+f = c{k};
 end
 
 function r = release_and_landing(r, tr, zf)

@@ -42,6 +42,7 @@ m = 'J2_PMSM_Switching';
 p = j2_params();
 inv = default_inv(p);
 for b = {m, src}, if bdIsLoaded(b{1}), close_system(b{1},0); end, end
+load_system('simulink');   % replace_block needs the library loaded (fresh MATLAB session)
 load_system(srcFile);
 new_system(m);
 w = get_param(m,'ModelWorkspace'); w.assignin('p',p); w.assignin('inv',inv);

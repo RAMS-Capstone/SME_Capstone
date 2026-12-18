@@ -16,9 +16,9 @@ Method (the same steps as run_stage4_payload_id.m):
   reference: run C with the CTC knowing m exactly. Landing errors are to run C.
   Torque-sensor gain error: tau_meas_j = g_j * tau_j, g_j = 1 +- 5 % per joint, 10 random draws (seed 1).
      plain : fit m only (the gain error times the whole arm torque goes into m_hat)
-     tare  : first the same motion with an EMPTY hand (CTC knows it is empty); its measured torque gives one
-             gain a_j per joint (tau_meas = a_j * tau_arm_model); the ball run is divided by a_j, then m is
-             fitted. a_j also absorbs a per-joint arm-model scale error.
+     diff  : first the same motion with an EMPTY hand (CTC knows it is empty); its residual tau_meas - tau_arm
+             is subtracted from the ball run's before the fit. Arm-model errors common to both runs cancel and
+             a gain error only scales the ball part (error ~ eps * m).
      For each estimator the smallest and largest m_hat of the 10 draws are run again (run B).
 Usage : python stage4_throw/predict_payload_id.py      (from the repository root)
 Output: stage4_throw/results/predict_payload_id.csv
@@ -93,16 +93,15 @@ def regressors(r):
 def identify(r, gain=None, tare=None):
     """m_hat by least squares over all joints and wind-up samples.
     gain : per-joint sensor gain (7,), tau_meas = gain * tau          (default 1: perfect sensor)
-    tare : the empty-hand run of the same motion. Its measured torque calibrates one gain per joint
-           (tau_meas_tare = a_j * tau_arm_model), and the ball run is divided by a_j before the fit."""
+    tare : the empty-hand run of the same motion ("diff"): its residual tau_meas - tau_arm is subtracted
+           first, so arm-model errors common to both runs cancel and a gain error only scales the ball part."""
     g = np.ones(7) if gain is None else gain
     A, B, tau = regressors(r)
-    Y = tau * g
+    res = tau * g - A
     if tare is not None:
         At, _, taut = regressors(tare)
-        a = np.sum(At * (taut * g), axis=0) / np.sum(At * At, axis=0)
-        Y = Y / a
-    return float(np.sum(B * (Y - A)) / np.sum(B * B))
+        res = res - (taut * g - At)
+    return float(np.sum(B * res) / np.sum(B * B))
 
 
 def main():
@@ -120,10 +119,10 @@ def main():
         B = simulate(m, mh, ref, t_rel)
         row = dict(ball_kg=m, land_x_known_m=C["land"][0], dLand_unknown_mm=d(A),
                    m_hat_kg=mh, dLand_identified_mm=d(B))
-        for name, tr in (("plain", None), ("tare", tare)):
+        for name, tr in (("plain", None), ("diff", tare)):
             est = [identify(A, gn, tr) for gn in GAINS]
             worst = [min(est), max(est)]
-            dl = [d(simulate(m, me, ref, t_rel)) for me in worst]
+            dl = [d(simulate(m, max(me, 0.0), ref, t_rel)) for me in worst]
             row[f"{name}_gainerr_m_hat_min_kg"] = worst[0]; row[f"{name}_gainerr_m_hat_max_kg"] = worst[1]
             row[f"{name}_gainerr_dLand_worst_mm"] = max(dl, key=abs)
         rows.append(row)

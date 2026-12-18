@@ -31,7 +31,7 @@ Ts = 40e-6              # [A] 25 kHz PWM / current loop (j2_params p.Ts_i)
 A120 = 2 * math.pi / 3
 PH = (0.0, A120, -A120)
 
-def run(mode, wm, iq_cmd, T=8e-3, dt=0.05e-6, t_dead=0.0, Rds=0.0, tsw=0.0):
+def run(mode, wm, iq_cmd, T=8e-3, dt=0.01e-6, t_dead=0.0, Rds=0.0, tsw=0.0):
     n_per = int(round(Ts / dt))
     nper = int(round(T / Ts))
     ia = ib = 0.0
@@ -96,7 +96,7 @@ def run(mode, wm, iq_cmd, T=8e-3, dt=0.05e-6, t_dead=0.0, Rds=0.0, tsw=0.0):
             ia += dt * dia
             ib += dt * dib
             th += we * dt
-            if j % 4 == 0:
+            if j % REC == 0:
                 ic = -ia - ib
                 qq = -2 / 3 * sum(i * math.sin(th - ph) for i, ph in zip((ia, ib, ic), PH))
                 rec_t.append(k * Ts + j * dt)
@@ -115,6 +115,7 @@ def run(mode, wm, iq_cmd, T=8e-3, dt=0.05e-6, t_dead=0.0, Rds=0.0, tsw=0.0):
                 te_mean=te[sel].mean(), te_pp=np.ptp(te[sel]), te_rms_ripple=(te[sel] - te[sel].mean()).std(),
                 p_in=np.array(rec_p)[sel].mean(), p_loss=np.array(rec_ploss)[sel].mean())
 
+REC = 20             # record every 0.2 us (same as MATLAB: 50 ns step, Decimation 4)
 T_RUN = 24e-3          # long enough for the 1 kHz PI to settle the dead-time offset; last half averaged
 traces = {}
 rows = []

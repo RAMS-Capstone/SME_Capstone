@@ -21,13 +21,15 @@ function P = run_stage4_payload(opts)
 %   dLand_mm = landing difference to the ideal run with the same balls (main result);
 %   dLandX_vs_1808_mm = land_x - 1.808 m (the 0.1 kg ideal landing of stage4_throw_compare.csv).
 %
-%   opts (optional): masses, drives (run_stage4_throw case names), refs (true), outName ('stage4_payload')
+%   opts (optional): masses, drives (run_stage4_throw case names), refs (true), outName ('stage4_payload'),
+%     runOpts (struct, extra run_stage4_throw options for every run, e.g. inputMat / stopTime for the
+%     time-scaled Gen3-limit input; default none). dLandX_vs_1808_mm refers to the baseline input only.
 %   Output (results/): stage4_payload_compare.csv, stage4_payload_dland.png, stage4_payload_limits.png,
 %                      stage4_payload_landx.png
 if nargin < 1, opts = struct(); end
 d = struct('masses', [0.05 0.1 0.2 0.5 1.0], ...
            'drives', {{'ideal','act246_jr','act246_fric','act246_fric_ff'}}, 'refs', true, ...
-           'outName', 'stage4_payload');
+           'outName', 'stage4_payload', 'runOpts', struct());
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
 here = fileparts(mfilename('fullpath')); rd = fullfile(here,'results');
@@ -47,6 +49,7 @@ end
 T = table();
 for ig = 1:size(G,1)
     o = G{ig,2}; o.convergence = false; o.limitsAsRecord = true; o.outName = 'tmp_payload_run';
+    f = fieldnames(opts.runOpts); for k = 1:numel(f), o.(f{k}) = opts.runOpts.(f{k}); end
     fprintf('\n===== group %d/%d %s: ball %.3g kg (I %.3g), CTC %s =====\n', ig, size(G,1), G{ig,1}, ...
         o.ballMass, o.ballInertia, ctc_str(o));
     try

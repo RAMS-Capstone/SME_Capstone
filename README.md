@@ -23,6 +23,7 @@ week11 교수님 피드백: 모터를 "딸깍"하지 말고 직접 구현할 것
 │   ├── Gen3_throw_baseline.slx   (민혁) Gen3 + Computed Torque Controller, 이상 토크 baseline
 │   └── PMSM_FOC_.slx             (동하) Simscape PMSM 블록 기반 FOC → 단계 1에서 검증 기준으로 사용
 ├── stage1_motor/         단계 1: 직접 구현한 모터 (아래 실행 방법)
+│   ├── switching/        스위칭 MOSFET 인버터 대 평균값 인버터 비교 ("왜 평균값?"에 대한 답)
 │   ├── verification/     MATLAB 없이 한 Python 검증
 │   └── results/          run_stage1 실행 결과물을 여기에 둔다
 ├── stage2_actuator/      단계 2: 관절 2 액추에이터(모터 + 감속기)와 1자유도 시험대

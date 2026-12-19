@@ -34,6 +34,9 @@ function R = run_stage4_throw(opts)
 %     act246_fric     act246_jr + gear friction on joints 2, 4 (T0 2.9 Ncm) and 6 (T0 1.1 Ncm, CSF-11
 %                     no-load starting torque as noted in j6_params), eta 0.7 (mu = 1/0.7 - 1), no compensation
 %     act246_fric_ff  same friction, the drive feeds the same friction model forward
+%     act246_fric24   act246_fric with the friction on joints 2 and 4 only (joint 6 actuator lossless)
+%     act246_fric6    act246_fric with the friction on joint 6 only (joints 2, 4 lossless)
+%                     (split of act246_fric by joint, 2026-12-19)
 %     opts.ballMass / ballInertia            real ball (Subsystem/Inertia), default: as built (0.1 kg, 1.6e-5)
 %     opts.ctcPayloadMass / ctcPayloadInertia ball the CTC knows (robotPayload), default: = real ball
 %       (inertia default 1.6e-4*mass, the 2 cm sphere rule of make_payload_robot). Set per run with
@@ -94,7 +97,7 @@ d = struct('cases', {{'ideal','act24_jr','act24_nojr','act24_jr_18V'}}, 'stopTim
 fn = fieldnames(d);
 for k = 1:numel(fn), if ~isfield(opts,fn{k}), opts.(fn{k}) = d.(fn{k}); end, end
 known = {'ideal','act24_jr','act24_nojr','act24_jr_18V','act24_fric','act24_fric_ff','act24_fric_ff_err', ...
-         'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
+         'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff','act246_fric24','act246_fric6','dig_ctc','dig_all','dig_ctc_noq','dig_ctc_16b','dig_ctc_20b','dig_ctc_vel'};
 bad = setdiff(opts.cases, known);
 assert(isempty(bad), 'Unknown case(s): %s. Known: %s', strjoin(bad, ', '), strjoin(known, ', '));
 S = load(input_file(opts.inputMat, here, s3));
@@ -221,7 +224,8 @@ end
 function r = run_case(tag, S, opts, actP, s3)
 switch tag
     case 'ideal',                      m = 'Gen3_J2_ctc';
-    case {'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff'},  m = 'Gen3_J246_act';
+    case {'act246_jr','act246_nojr','act246_jr_18V','act246_fric','act246_fric_ff','act246_fric24','act246_fric6'}
+        m = 'Gen3_J246_act';
     case 'dig_all',                    m = 'Gen3_J246_dig';
     otherwise
         if startsWith(tag,'dig_ctc'),  m = 'Gen3_J246_dctc';
@@ -388,7 +392,7 @@ function [fr, ff] = friction_case(tag)
 T0 = 0.029;                  % HD CSG-2A catalogue Table 32.2: no-load starting torque, size 17, i = 100
 mu = @(eta) 1/eta - 1;       % driving efficiency 1/(1 + mu), back-driving 1 - mu
 switch tag
-    case {'act24_fric','act246_fric'},       fr = [T0 mu(0.7)];     ff = [0 0];
+    case {'act24_fric','act246_fric','act246_fric24'}, fr = [T0 mu(0.7)]; ff = [0 0];
     case {'act24_fric_ff','act246_fric_ff'}, fr = [T0 mu(0.7)];     ff = [T0 mu(0.7)];
     case 'act24_fric_ff_err', fr = [1.3*T0 mu(0.6)]; ff = [T0 mu(0.7)];
     otherwise,                fr = [0 0];            ff = [0 0];
@@ -400,7 +404,7 @@ function [fr, ff] = friction_case_j6(tag)
 % Table 36, [M] there); mu as joints 2 and 4 (eta 0.7 assumed)
 T0 = 0.011; mu = 1/0.7 - 1;
 switch tag
-    case 'act246_fric',    fr = [T0 mu]; ff = [0 0];
+    case {'act246_fric','act246_fric6'}, fr = [T0 mu]; ff = [0 0];
     case 'act246_fric_ff', fr = [T0 mu]; ff = [T0 mu];
     otherwise,             fr = [0 0];   ff = [0 0];
 end

@@ -146,6 +146,7 @@ function s = drive_name(tag)
 switch tag
     case 'ideal', s = "ideal"; case 'act246_jr', s = "act";
     case 'act246_fric', s = "act_fric"; case 'act246_fric_ff', s = "act_fric_ff";
+    case 'act246_fric24', s = "act_fric24"; case 'act246_fric6', s = "act_fric6";
     otherwise, s = string(tag);
 end
 end
@@ -154,6 +155,8 @@ function s = fric_str(tag)
 switch tag
     case 'act246_fric',    s = "T0 2.9/2.9/1.1 Ncm (J2/J4/J6), eta 0.7, no ff";
     case 'act246_fric_ff', s = "T0 2.9/2.9/1.1 Ncm (J2/J4/J6), eta 0.7, same model ff";
+    case 'act246_fric24',  s = "T0 2.9/2.9/0 Ncm (J2/J4/J6), eta 0.7 on J2/J4, no ff";
+    case 'act246_fric6',   s = "T0 0/0/1.1 Ncm (J2/J4/J6), eta 0.7 on J6, no ff";
     otherwise,             s = "none";
 end
 end
@@ -168,10 +171,12 @@ end
 
 function plots(T, rd, name)
 M = T(T.Group == "main" & T.Status == "ok", :);
-dr = ["ideal","act","act_fric","act_fric_ff"]; col = lines(4); mk = {'o','s','^','d'};
+dr = unique(M.Drive, 'stable').'; nd = numel(dr);           % drives in run order (ideal first)
+col = lines(nd); mk = repmat({'o','s','^','d','v','>','<','p'}, 1, 2);
+na = find(dr ~= "ideal");                                  % actuator drives
 % (1) mass vs landing difference to ideal
 f = figure('Visible','off','Position',[50 50 800 500]); hold on;
-for i = 2:4
+for i = na
     s = M(M.Drive == dr(i), :); s = sortrows(s,'ball_kg');
     plot(s.ball_kg, s.dLand_mm, ['-' mk{i}], 'Color', col(i,:), 'DisplayName', strrep(dr(i),'_','\_'));
 end
@@ -184,7 +189,7 @@ spec = {'J2_iqcmd_peak_A', 20.9, 'joint 2 i_q command peak (A)'; 'J2_tau_peak_Nm
         'J6_iqcmd_peak_A', 1.15, 'joint 6 i_q command peak (A)'; 'J6_tau_peak_Nm', 11, 'joint 6 gear torque peak (N m)'};
 for k = 1:4
     nexttile; hold on;
-    for i = 2:4
+    for i = na
         s = M(M.Drive == dr(i), :); s = sortrows(s,'ball_kg');
         plot(s.ball_kg, s.(spec{k,1}), ['-' mk{i}], 'Color', col(i,:), 'DisplayName', strrep(dr(i),'_','\_'));
     end
@@ -195,7 +200,7 @@ end
 exportgraphics(f, fullfile(rd,[name '_limits.png']), 'Resolution',130); close(f);
 % (3) mass vs landing x
 f = figure('Visible','off','Position',[50 50 800 500]); hold on;
-for i = 1:4
+for i = 1:nd
     s = M(M.Drive == dr(i), :); s = sortrows(s,'ball_kg');
     plot(s.ball_kg, s.land_x_m, ['-' mk{i}], 'Color', col(i,:), 'DisplayName', strrep(dr(i),'_','\_'));
 end
